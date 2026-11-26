@@ -2249,6 +2249,49 @@ class NotePathSuggest extends AbstractInputSuggest {
 }
 
 /**
+ * Folder counterpart to `NotePathSuggest`, for the **New note location**
+ * field: same typed-text-anywhere matching, exact-prefix-first ranking,
+ * same `AbstractInputSuggest`-availability fallback, but over
+ * `vault.getAllLoadedFiles()` filtered to `TFolder` instead of markdown
+ * files. The vault root folder's own `path` is `/`, which is never a
+ * value `buildNewNotePath` expects (it treats `''` as "vault root," the
+ * same convention Obsidian's own "Default location for new notes" setting
+ * uses) — `selectSuggestion` maps `/` to `''` before handing it back.
+ */
+class FolderSuggest extends AbstractInputSuggest {
+	constructor(app, inputEl, onChoose) {
+		super(app, inputEl);
+		this.onChoose = onChoose;
+	}
+
+	getSuggestions(query) {
+		const q = (query || '').toLowerCase();
+		const folders = this.app.vault.getAllLoadedFiles().filter((f) => f instanceof TFolder);
+		const matches = q ? folders.filter((f) => f.path.toLowerCase().includes(q)) : folders;
+		matches.sort((a, b) => {
+			const aPath = a.path.toLowerCase();
+			const bPath = b.path.toLowerCase();
+			const aPrefix = aPath.startsWith(q) ? 0 : 1;
+			const bPrefix = bPath.startsWith(q) ? 0 : 1;
+			if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+			return aPath.localeCompare(bPath);
+		});
+		return matches.slice(0, 50);
+	}
+
+	renderSuggestion(folder, el) {
+		el.setText(folder.path === '/' ? '/ (vault root)' : folder.path);
+	}
+
+	selectSuggestion(folder) {
+		const value = folder.path === '/' ? '' : folder.path;
+		this.setValue(value);
+		this.close();
+		this.onChoose(value);
+	}
+}
+
+/**
  * Validates a settings path field against the live vault and returns a
  * status the caller renders as an inline message: 'empty' (nothing typed
  * yet), 'missing' (no vault entry at that path), 'folder' (the path
@@ -2573,7 +2616,10 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	 * (Settings → Files & Links), just scoped to this plugin's own
 	 * note-creation flow. No modal or file write is tied to changing this
 	 * field, so it commits on every keystroke like `renderStatus` does —
-	 * there's nothing here for a stray extra write to put at risk.
+	 * there's nothing here for a stray extra write to put at risk. Gets
+	 * the same `FolderSuggest` dropdown as the Dashboard/Archive note
+	 * fields get `NotePathSuggest`, with the same availability fallback
+	 * to a plain text field.
 	 */
 	renderNewNoteFolderSetting(containerEl) {
 		const settings = this.plugin.data.settings;
@@ -2590,6 +2636,15 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 					this.plugin.applySettings();
 					this.plugin.flushSave();
 				});
+
+				if (typeof AbstractInputSuggest === 'function') {
+					new FolderSuggest(this.app, text.inputEl, (chosenPath) => {
+						text.setValue(chosenPath);
+						settings.newNoteFolder = chosenPath;
+						this.plugin.applySettings();
+						this.plugin.flushSave();
+					});
+				}
 			});
 	}
 
