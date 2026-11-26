@@ -2787,9 +2787,21 @@ module.exports = class WorkDashboard extends Plugin {
 		// written to, since `commitPath` can fire again (a rapid blur, a
 		// suggester click) before an earlier write for the same path settles.
 		this.populatingPaths = new Set();
+		// Phase 3/4 deviation (see PLAN.md): "does this configured note have
+		// every fence its role owns" cache backing `isRoleComplete`, read by
+		// `dashboardFileReady`/`archiveFileReady`. Populated at the known
+		// moments documented on `refreshFenceCompleteness` — never by
+		// watching the note for hand edits afterward.
+		this.fenceCompleteness = new Map();
 		this.applySettings();
 		this.settingTab = new WorkDashboardSettingTab(this.app, this);
 		this.addSettingTab(this.settingTab);
+		// A restart has no other way to learn whether an already-configured
+		// note still has every fence its role owns; not awaited, so plugin
+		// load itself is not held up on a vault read — see
+		// `refreshConfiguredFenceCompleteness`'s doc comment for the
+		// consequence of that.
+		this.refreshConfiguredFenceCompleteness();
 		// Phase 4: follows a drag-and-drop rename of either configured note.
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.handleVaultRename(file, oldPath)));
 		// Phase 5: every live-rendered work-heatmap block registers itself
@@ -3087,15 +3099,20 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/**
 	 * Renders the Phase 2 empty state in place of a fence's real widget,
-	 * when the note path the fence depends on is unset or invalid. Every
-	 * gated fence (`work-calendar`, `work-week`, `work-week-next`,
-	 * `work-heatmap` on the dashboard note; `work-archive` on the archive
-	 * note) shares this exact message and class so the first-run
-	 * experience is identical across all five.
+	 * when the note the fence depends on is unset, invalid, or — per the
+	 * Phase 3/4 deviation below — missing one or more of its own required
+	 * blocks (`dashboardFileReady`/`archiveFileReady` cover all three the
+	 * same way, so this message does too). Every gated fence
+	 * (`work-calendar`, `work-week`, `work-week-next`, `work-heatmap` on
+	 * the dashboard note; `work-archive` on the archive note) shares this
+	 * exact message and class so the first-run experience is identical
+	 * across all five.
 	 */
 	renderSettingsPrompt(el) {
 		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
-		container.setText('[work-dashboard] Open Settings → Work Dashboard and set your dashboard and archive note paths');
+		container.setText(
+			'[work-dashboard] Open Settings → Work Dashboard — set your dashboard and archive note paths, or finish inserting their missing blocks'
+		);
 		return container;
 	}
 
@@ -3342,14 +3359,85 @@ module.exports = class WorkDashboard extends Plugin {
 		this.archiveCache = null;
 	}
 
-	/** True only when ARCHIVE_PATH resolves to an actual markdown file. Roll Week and Undo both bail without this. */
+	/**
+	 * True only when ARCHIVE_PATH resolves to an actual markdown file
+	 * *and* that note has every fence the archive role owns. Roll Week
+	 * and Undo both bail without this. The fence check closes a real gap
+	 * (see the Phase 3/4 deviation below): a note missing its
+	 * `work-archive` fence — e.g. because `InsertBlocksModal` was
+	 * cancelled — used to still read as "ready" here, since this only
+	 * ever checked whether the path resolved to *a* file, never whether
+	 * that file actually had the fence Roll Week needs.
+	 */
 	archiveFileReady() {
-		return resolveMarkdownFile(this.app.vault, ARCHIVE_PATH) !== null;
+		return resolveMarkdownFile(this.app.vault, ARCHIVE_PATH) !== null && this.isRoleComplete(ARCHIVE_PATH);
 	}
 
-	/** True only when WORK_LIST_PATH resolves to an actual markdown file. */
+	/** True only when WORK_LIST_PATH resolves to an actual markdown file *and* that note has every fence the dashboard role owns. Same fence-completeness gap and fix as `archiveFileReady` above. */
 	dashboardFileReady() {
-		return resolveMarkdownFile(this.app.vault, WORK_LIST_PATH) !== null;
+		return resolveMarkdownFile(this.app.vault, WORK_LIST_PATH) !== null && this.isRoleComplete(WORK_LIST_PATH);
+	}
+
+	/**
+	 * Whether `path` has every fence its currently-configured role(s)
+	 * own, read from the in-memory `fenceCompleteness` cache —
+	 * deliberately not a live, synchronous check, since Obsidian has no
+	 * synchronous file read. An unset or not-yet-checked path reads as
+	 * complete rather than incomplete: the cache is only ever populated
+	 * at moments that already know the real answer (see
+	 * `refreshFenceCompleteness`'s doc comment), so "not yet checked" is
+	 * never itself evidence of a problem, and defaulting to incomplete
+	 * would wrongly gate a path the cache just hasn't looked at yet.
+	 */
+	isRoleComplete(path) {
+		if (!path) return false;
+		if (!this.fenceCompleteness.has(path)) return true;
+		return this.fenceCompleteness.get(path);
+	}
+
+	/**
+	 * Re-reads `path` and records in `fenceCompleteness` whether it has
+	 * every fence its currently-configured role(s) own. By design, this
+	 * is called only at moments that already know the answer without a
+	 * read — `populateEmptyNote` and `appendMissingFences` both set the
+	 * cache directly to `true` themselves, since each writes exactly the
+	 * fences that were missing — so the one caller of this method is
+	 * `refreshConfiguredFenceCompleteness` at `onload`, the single moment
+	 * a restart has no other way to learn the answer. Deliberately not
+	 * re-run on every render, nor on `vault.on('modify')`: a fence
+	 * deleted by hand after the fact is not caught until the next
+	 * `onload` or settings path commit, a scope decision made explicitly
+	 * rather than defaulted into, per the Phase 3/4 deviation below.
+	 */
+	async refreshFenceCompleteness(path) {
+		const file = resolveMarkdownFile(this.app.vault, path);
+		const fenceIds = this.ownedFenceIds(path);
+		if (!file || fenceIds.length === 0) {
+			this.fenceCompleteness.delete(path);
+			return;
+		}
+		const text = await this.app.vault.read(file);
+		this.fenceCompleteness.set(path, missingFences(text, fenceIds).length === 0);
+	}
+
+	/**
+	 * Runs `refreshFenceCompleteness` for both currently-configured paths
+	 * (deduped when they are the same note) and refreshes every open view
+	 * once both resolve. Called once from `onload`, fired without being
+	 * awaited there so plugin load itself is not held up on a vault read
+	 * — the brief window before this resolves still defaults to
+	 * "complete" (see `isRoleComplete`), so the only user-visible effect
+	 * of that window is a short-lived false "ready" for a path that turns
+	 * out to be incomplete, self-corrected by the `refreshAllMarkdownViews`
+	 * call at the end of this method.
+	 */
+	async refreshConfiguredFenceCompleteness() {
+		const settings = this.data.settings || {};
+		const paths = [...new Set([settings.dashboardNotePath, settings.archiveNotePath].filter(Boolean))];
+		for (const path of paths) {
+			await this.refreshFenceCompleteness(path);
+		}
+		await this.refreshAllMarkdownViews();
 	}
 
 	/** True when `path` is configured as both the dashboard and the archive note. */
@@ -3374,6 +3462,15 @@ module.exports = class WorkDashboard extends Plugin {
 	 * `onload` or `vault.on('rename')` (a renamed note already carries
 	 * its content, and a restarted plugin must not refill a note the
 	 * owner deliberately emptied).
+	 *
+	 * Also the single place `fenceCompleteness` is set for branches 2 and
+	 * 3 (branch 1 sets its own, directly, in `populateEmptyNote`): branch
+	 * 3 (nothing missing) records `true`. Branch 2 records `false`
+	 * *before* `InsertBlocksModal` even opens, and refreshes every view
+	 * immediately — not only after Cancel. This is what actually fixes
+	 * the gap in the Phase 3/4 deviation below: a note genuinely missing
+	 * one of its own fences right now is not "ready" while that is still
+	 * true, whether or not the owner has decided yet whether to fix it.
 	 */
 	async populateConfiguredNote(path) {
 		const file = resolveMarkdownFile(this.app.vault, path);
@@ -3388,7 +3485,12 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 
 		const missing = missingFences(currentText, fenceIds);
-		if (missing.length === 0) return; // branch 3: already fully populated, do nothing
+		if (missing.length === 0) {
+			this.fenceCompleteness.set(path, true); // branch 3: already fully populated, do nothing
+			return;
+		}
+		this.fenceCompleteness.set(path, false);
+		await this.refreshAllMarkdownViews();
 		new InsertBlocksModal(this.app, this, file, missing, this.isSharedNotePath(path)).open();
 	}
 
@@ -3413,7 +3515,12 @@ module.exports = class WorkDashboard extends Plugin {
 				wrote = true;
 				return scaffold;
 			});
-			if (wrote) await this.refreshAllMarkdownViews();
+			if (wrote) {
+				// Writes exactly the fences `fenceIds` asked for, so the
+				// note is now complete — no need to re-read to confirm it.
+				this.fenceCompleteness.set(file.path, true);
+				await this.refreshAllMarkdownViews();
+			}
 		} finally {
 			this.populatingPaths.delete(file.path);
 		}
@@ -3464,7 +3571,12 @@ module.exports = class WorkDashboard extends Plugin {
 				const sep = currentText.endsWith('\n\n') ? '' : currentText.endsWith('\n') ? '\n' : '\n\n';
 				return currentText + sep + block;
 			});
-			if (appendedAny) await this.refreshAllMarkdownViews();
+			if (appendedAny) {
+				// Appends exactly the fences that were still missing, so
+				// the note now has everything `fenceIds` asked for.
+				this.fenceCompleteness.set(file.path, true);
+				await this.refreshAllMarkdownViews();
+			}
 		} finally {
 			this.populatingPaths.delete(file.path);
 		}
@@ -3502,6 +3614,14 @@ module.exports = class WorkDashboard extends Plugin {
 			movedLabels.push('Archive note');
 		}
 		if (movedLabels.length === 0) return;
+
+		// The note's own content, fences included, moved with it — carry
+		// its fence-completeness forward under the new path rather than
+		// letting it default back to "complete, not yet checked".
+		if (this.fenceCompleteness.has(oldPath)) {
+			this.fenceCompleteness.set(file.path, this.fenceCompleteness.get(oldPath));
+			this.fenceCompleteness.delete(oldPath);
+		}
 
 		this.applySettings();
 		await this.flushSave();
