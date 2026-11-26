@@ -75,6 +75,15 @@
 	grid-template-columns: repeat(2, 1fr);
 }
 
+/* Phase 8: the 3/3/1 row for a seven-day layout's trailing single day
+   (Sunday under mon-sun, Saturday under sun-sat) — full width, the widest
+   card on the board, which is also that layout's planning day. The day
+   card itself (.work-day-card) is unrestyled; only the row's own grid
+   changes. */
+.work-week-board-row-single {
+	grid-template-columns: 1fr;
+}
+
 .work-day-card {
 	background: var(--background-secondary);
 	border-left: 4px solid var(--background-modifier-border);

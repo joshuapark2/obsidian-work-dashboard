@@ -198,13 +198,17 @@ const NAME_TO_KEY = Object.fromEntries(Object.entries(DAY_INFO).map(([key, v]) =
 
 /**
  * Replaces the old `DAY_ORDER` constant. Returns the seven-or-five day keys
- * a board/serializer/importer should iterate, in display order, for the
- * current `WEEK_LAYOUT`. `mon-fri` is both the default and the fallback for
- * an unrecognized value, so a corrupt or pre-settings `data.json` degrades
- * to the 0.2.0 behavior rather than throwing.
+ * a board/serializer/importer should iterate, in display order, for
+ * `layout`. `mon-fri` is both the default and the fallback for an
+ * unrecognized value, so a corrupt or pre-settings `data.json` degrades to
+ * the 0.2.0 behavior rather than throwing. Takes `layout` explicitly
+ * (rather than always reading `WEEK_LAYOUT`) so `changeWeekLayout` (Phase
+ * 8) can diff an old and a new layout's day sets without mutating global
+ * state to do it; `dayOrder()` below is the convenience wrapper every
+ * other call site already uses.
  */
-function dayOrder() {
-	switch (WEEK_LAYOUT) {
+function dayOrderForLayout(layout) {
+	switch (layout) {
 		case 'sun-sat':
 			return ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 		case 'mon-sun':
@@ -214,21 +218,31 @@ function dayOrder() {
 	}
 }
 
+/** Reads the current `WEEK_LAYOUT`. See `dayOrderForLayout` for why the layout-parameterized version exists separately. */
+function dayOrder() {
+	return dayOrderForLayout(WEEK_LAYOUT);
+}
+
 /**
- * Days from the week's stored Monday to `dayKey`, for the current
- * `WEEK_LAYOUT` — see the plan's "Week span is derived, never stored"
- * design decision. `sun` is `-1` under `sun-sat` (the Sunday just before
- * that Monday) and `+6` under `mon-sun` (the Sunday that ends it); `sat` is
- * `+5` under both seven-day layouts, since Saturday sits in the same place
- * relative to Monday either way.
+ * Days from the week's stored Monday to `dayKey`, for `layout` — see the
+ * plan's "Week span is derived, never stored" design decision. `sun` is
+ * `-1` under `sun-sat` (the Sunday just before that Monday) and `+6` under
+ * `mon-sun` (the Sunday that ends it); `sat` is `+5` under both seven-day
+ * layouts, since Saturday sits in the same place relative to Monday either
+ * way. Same layout-parameter split as `dayOrderForLayout`/`dayOrder`.
  */
-function dayOffset(dayKey) {
+function dayOffsetForLayout(dayKey, layout) {
 	const table = {
 		'mon-fri': { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4 },
 		'sun-sat': { sun: -1, mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5 },
 		'mon-sun': { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 },
 	};
-	return (table[WEEK_LAYOUT] || table['mon-fri'])[dayKey];
+	return (table[layout] || table['mon-fri'])[dayKey];
+}
+
+/** Reads the current `WEEK_LAYOUT`. See `dayOffsetForLayout` for why the layout-parameterized version exists separately. */
+function dayOffset(dayKey) {
+	return dayOffsetForLayout(dayKey, WEEK_LAYOUT);
 }
 
 /** The first and last calendar date (UTC midnight Date) `week` spans under the current `WEEK_LAYOUT`, derived from `week.monday` and `dayOrder()` — never stored on the week itself. */
@@ -875,12 +889,18 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 	}
 }
 
-/** Renders one weekday card: colored accent, today ring, and the nested item list. */
+/**
+ * Renders one weekday card: colored accent, today ring, and the nested item
+ * list. The card's date is `addDays(monday, dayOffset(dayKey))` — the same
+ * `weekSpan` math every other date in the board uses — not
+ * `dayOrder().indexOf(dayKey)`, which would be wrong for `sun` under
+ * `sun-sat` (index 0, but seven days *before* the following Saturday, i.e.
+ * offset -1, not 0).
+ */
 function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
 	const info = DAY_INFO[dayKey];
-	const dayIndex = dayOrder().indexOf(dayKey);
 	const monday = parseIsoDate(week.monday);
-	const cardDate = addDays(monday, dayIndex);
+	const cardDate = addDays(monday, dayOffset(dayKey));
 
 	const card = boardEl.createDiv({ cls: 'work-day-card' });
 	card.style.borderLeftColor = info.color;
@@ -897,19 +917,34 @@ function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
 }
 
 /**
- * Renders the 3-over-2 weekday grid for `week` into `containerEl`: Mon/Tue/Wed
- * as three even columns on top, Thu/Fri stretched to two even columns below
- * so the second row fills the same width with no empty gap.
+ * Renders the weekday grid for `week` into `containerEl`. One rule, for
+ * any `dayOrder()` length: chunk into rows of three, and stretch the final
+ * row to fill the width. Five days give 3/2 — the existing `-row-top` /
+ * `-row-bottom` classes, byte-identical to the pre-Phase-8 board. Seven
+ * days give 3/3/1, with the last row's single card using the new
+ * `-row-single` class (full width, see `styles.css`) — Sunday under
+ * `mon-sun`, Saturday under `sun-sat`, which is also the layout's planning
+ * day and the widest card, per the plan's design decisions.
  */
 function renderWeekBoard(containerEl, week, plugin, ctx) {
 	const board = containerEl.createDiv({ cls: 'work-week-board' });
-	const topRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-top' });
-	const bottomRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-bottom' });
-	for (const dayKey of dayOrder().slice(0, 3)) {
-		renderDayCard(topRow, week, dayKey, plugin, ctx);
-	}
-	for (const dayKey of dayOrder().slice(3)) {
-		renderDayCard(bottomRow, week, dayKey, plugin, ctx);
+	const days = dayOrder();
+	// Class keyed on each row's own card count, not its position: every
+	// 3-card row (there can be two of them under a 7-day layout) gets
+	// `-row-top`'s 3-column grid, a 2-card row gets `-row-bottom`'s
+	// 2-column grid, and the 3/3/1 case's trailing 1-card row gets the
+	// new full-width `-row-single`.
+	const rowClassForCount = (count) => {
+		if (count === 3) return 'work-week-board-row-top';
+		if (count === 2) return 'work-week-board-row-bottom';
+		return 'work-week-board-row-single';
+	};
+	for (let i = 0; i < days.length; i += 3) {
+		const rowDays = days.slice(i, i + 3);
+		const row = board.createDiv({ cls: `work-week-board-row ${rowClassForCount(rowDays.length)}` });
+		for (const dayKey of rowDays) {
+			renderDayCard(row, week, dayKey, plugin, ctx);
+		}
 	}
 	return board;
 }
@@ -1413,6 +1448,53 @@ class RollWeekConfirmModal extends Modal {
 
 	onClose() {
 		this.contentEl.empty();
+	}
+}
+
+/**
+ * Phase 8: blocks a week-layout switch that would drop a day with items on
+ * it (shortening seven days to five). Lists each day about to disappear
+ * with its total item count across This Week and Next Week combined, and
+ * offers exactly two outcomes — "Move those items to Friday" or Cancel —
+ * so nothing is ever silently dropped, matching the plan's "Path changes
+ * move, never delete" convention applied here to days instead of notes.
+ */
+class ShortenWeekConfirmModal extends Modal {
+	constructor(app, atRiskDays, { onMove, onCancel }) {
+		super(app);
+		this.atRiskDays = atRiskDays;
+		this.onMove = onMove;
+		this.onCancel = onCancel;
+		this.resolved = false;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Move items before shortening the week');
+		const { contentEl } = this;
+
+		const names = this.atRiskDays.map(({ dayKey, count }) => `${DAY_INFO[dayKey].name} (${count} item${count === 1 ? '' : 's'})`);
+		contentEl.createEl('p', {
+			text: `This layout no longer shows ${names.join(' and ')}. Nothing is deleted automatically — move those items to Friday, or cancel and switch layouts first without losing anything.`,
+		});
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => {
+			this.resolved = true;
+			this.close();
+			this.onCancel();
+		});
+		const moveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Move those items to Friday' });
+		moveBtn.addEventListener('click', () => {
+			this.resolved = true;
+			this.close();
+			this.onMove();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		if (!this.resolved) this.onCancel();
 	}
 }
 
@@ -3010,6 +3092,8 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 
 		this.renderStartingPointSetting(containerEl);
 
+		this.renderWeekLayoutSetting(containerEl);
+
 		this.renderNewNoteFolderSetting(containerEl);
 
 		this.sameNoteWarningEl = containerEl.createDiv();
@@ -3034,6 +3118,32 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			.addButton((btn) => {
 				btn.setButtonText('Starting Point');
 				btn.onClick(() => new StartingPointModal(this.app, this.plugin, this).open());
+			});
+	}
+
+	/**
+	 * Phase 8: which days the board shows. `WorkDashboardPlugin#changeWeekLayout`
+	 * owns the actual switch — adding blank days on a lengthening change,
+	 * blocking a shortening change that would drop items until the owner
+	 * decides, and just flipping `settings.weekLayout` for a start-day-only
+	 * change (`mon-sun` <-> `sun-sat`) — so this dropdown is just a trigger
+	 * for that, and reverts its own displayed value if the switch didn't
+	 * go through (blocked, then cancelled).
+	 */
+	renderWeekLayoutSetting(containerEl) {
+		const settings = this.plugin.data.settings;
+		new Setting(containerEl)
+			.setName('Week layout')
+			.setDesc('Which days your board shows. Changing this keeps all your existing tasks.')
+			.addDropdown((dropdown) => {
+				dropdown.addOption('mon-fri', 'Monday to Friday');
+				dropdown.addOption('sun-sat', 'Sunday to Saturday');
+				dropdown.addOption('mon-sun', 'Monday to Sunday');
+				dropdown.setValue(settings.weekLayout || 'mon-fri');
+				dropdown.onChange(async (value) => {
+					const applied = await this.plugin.changeWeekLayout(value);
+					if (!applied) dropdown.setValue(settings.weekLayout || 'mon-fri');
+				});
 			});
 	}
 
@@ -4123,6 +4233,119 @@ module.exports = class WorkDashboard extends Plugin {
 		ARCHIVE_NOTE_YEAR = settings.archiveBaseYear || new Date().getFullYear();
 		WEEK_LAYOUT = settings.weekLayout || 'mon-fri';
 		this.archiveCache = null;
+	}
+
+	/**
+	 * Phase 8: the settings dropdown's entry point for a week-layout
+	 * change. Diffs the old and new day sets (via the layout-parameterized
+	 * `dayOrderForLayout`, not the global `WEEK_LAYOUT`, so this never
+	 * mutates state before a decision is made) into days the new layout
+	 * drops and days it adds, then applies exactly the semantics the plan
+	 * calls for:
+	 *
+	 * - Lengthening (new days, no dropped days): the dropped-day branch
+	 *   below never fires, so this falls straight through to
+	 *   `finishWeekLayoutChange`, which adds a blank skeleton for each new
+	 *   day.
+	 * - Shortening with no items on the days about to disappear: same
+	 *   fall-through — nothing to move, so nothing blocks.
+	 * - Shortening with items on a day about to disappear: blocked.
+	 *   `ShortenWeekConfirmModal` offers "Move those items to Friday" or
+	 *   Cancel; nothing is dropped silently either way.
+	 * - Start-day-only change (`mon-sun` <-> `sun-sat`, same seven days,
+	 *   different order): both diffs are empty, so this falls straight
+	 *   through with no item changes at all, same as Phase 7's day-offset
+	 *   math says it should — only `dayOffset('sun')` moves.
+	 *
+	 * Returns a Promise<boolean>: `true` once the switch has actually been
+	 * applied, `false` if the owner cancelled a blocked switch (in which
+	 * case the dropdown reverts its own displayed value).
+	 */
+	async changeWeekLayout(newLayout) {
+		const settings = this.data.settings;
+		const oldLayout = settings.weekLayout || 'mon-fri';
+		if (oldLayout === newLayout) return true;
+
+		const oldDays = dayOrderForLayout(oldLayout);
+		const newDays = dayOrderForLayout(newLayout);
+		const droppedDays = oldDays.filter((d) => !newDays.includes(d));
+		const addedDays = newDays.filter((d) => !oldDays.includes(d));
+
+		const atRiskDays = [];
+		for (const dayKey of droppedDays) {
+			let count = 0;
+			for (const weekKey of ['thisWeek', 'nextWeek']) {
+				const week = this.data[weekKey];
+				count += ((week && week.days && week.days[dayKey]) || []).length;
+			}
+			if (count > 0) atRiskDays.push({ dayKey, count });
+		}
+
+		if (atRiskDays.length > 0) {
+			return new Promise((resolve) => {
+				new ShortenWeekConfirmModal(this.app, atRiskDays, {
+					onMove: async () => {
+						for (const { dayKey } of atRiskDays) {
+							for (const weekKey of ['thisWeek', 'nextWeek']) {
+								const week = this.data[weekKey];
+								if (!week || !week.days) continue;
+								const items = week.days[dayKey] || [];
+								if (items.length) week.days.fri = [...(week.days.fri || []), ...items];
+							}
+						}
+						for (const dayKey of droppedDays) {
+							for (const weekKey of ['thisWeek', 'nextWeek']) {
+								const week = this.data[weekKey];
+								if (week && week.days) delete week.days[dayKey];
+							}
+						}
+						await this.finishWeekLayoutChange(newLayout, addedDays);
+						new Notice(
+							`[work-dashboard] moved ${atRiskDays.map((d) => DAY_INFO[d.dayKey].name).join(' and ')} items to Friday and switched the week layout`
+						);
+						resolve(true);
+					},
+					onCancel: () => resolve(false),
+				}).open();
+			});
+		}
+
+		// Nothing at risk: drop any now-unused (and already-empty) day keys
+		// so a future lengthening starts from a clean blank skeleton rather
+		// than reusing whatever an earlier switch left behind.
+		for (const dayKey of droppedDays) {
+			for (const weekKey of ['thisWeek', 'nextWeek']) {
+				const week = this.data[weekKey];
+				if (week && week.days) delete week.days[dayKey];
+			}
+		}
+		await this.finishWeekLayoutChange(newLayout, addedDays);
+
+		if (addedDays.length > 0) {
+			new Notice(`[work-dashboard] added ${addedDays.map((d) => DAY_INFO[d].name).join(' and ')} to your board`);
+		} else if (droppedDays.length > 0) {
+			new Notice(`[work-dashboard] removed ${droppedDays.map((d) => DAY_INFO[d].name).join(' and ')} from your board`);
+		} else {
+			// Start-day-only change: the plan calls this out by name so it
+			// isn't a surprise ("it only changes dayOffset('sun'), so
+			// Sunday's card changes date by seven days").
+			new Notice("[work-dashboard] week layout updated — Sunday's card now falls on a different date");
+		}
+		return true;
+	}
+
+	/** Shared tail of `changeWeekLayout`'s three non-blocked paths: adds a blank skeleton for each newly-visible day (only where one doesn't already exist, so re-lengthening after a shorten-and-move never clobbers anything), commits the new layout, and refreshes views with no reload. */
+	async finishWeekLayoutChange(newLayout, addedDays) {
+		for (const dayKey of addedDays) {
+			for (const weekKey of ['thisWeek', 'nextWeek']) {
+				const week = this.data[weekKey];
+				if (week && week.days && !week.days[dayKey]) week.days[dayKey] = blankDayItems(dayKey);
+			}
+		}
+		this.data.settings.weekLayout = newLayout;
+		this.applySettings();
+		await this.flushSave();
+		await this.refreshAllMarkdownViews();
 	}
 
 	/**
