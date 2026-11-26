@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-11-26
+
+- No functional change. Appends a version marker to the Starting Point setting's description, as the trivial visible change for the Phase 13 BRAT update round-trip check.
+
 ## 0.3.0 — 2026-11-26
 
 - Added a **Settings tab** that replaces the three hardcoded constants (dashboard note path, archive note path, archive year) with validated, suggester-backed path fields. `archiveBaseYear` is now derived from Starting Point rather than typed in.

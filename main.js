@@ -3500,7 +3500,7 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	renderStartingPointSetting(containerEl) {
 		new Setting(containerEl)
 			.setName('Starting Point')
-			.setDesc('Sets which week your boards start on, and anchors your archive.')
+			.setDesc('Sets which week your boards start on, and anchors your archive. (v0.3.1)')
 			.addButton((btn) => {
 				btn.setButtonText('Starting Point');
 				btn.onClick(() => new StartingPointModal(this.app, this.plugin, this).open());
