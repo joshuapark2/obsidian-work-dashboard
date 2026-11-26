@@ -419,7 +419,15 @@ function blankWeekSkeleton(monday, note) {
 // `onload` already fills the missing `settings` key from the default, so
 // there is no separate migration function to maintain — same convention
 // the v1-to-v2 bump used for `completions`/`retiredTags`/`heatmap`.
-const SCHEMA_VERSION = 3;
+//
+// Bumped to 4 when `newNoteFolder` was added to `settings`. That merge
+// above only backfills a `settings` key that is *entirely absent*, which
+// is not this case — a v3 file already has a `settings` object, just
+// without this new key inside it. `onload` now additionally re-merges
+// `buildDefaultData().settings` under whatever `settings` already loaded,
+// specifically so an existing settings object gains new keys without
+// needing a bump-specific migration function every time one is added.
+const SCHEMA_VERSION = 4;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -449,6 +457,11 @@ function buildDefaultData() {
 			archiveBaseYear: null,
 			weekLayout: 'mon-fri',
 			startDate: null,
+			// Where `PathChangeModal`'s "Create note here" creates a new
+			// note when a configured path doesn't exist yet — empty means
+			// the vault root, the same convention Obsidian's own "Default
+			// location for new notes" setting uses for "Vault folder".
+			newNoteFolder: '',
 		},
 		// `idsDeduped` is deliberately absent here. It guards the one-time
 		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
@@ -2252,6 +2265,29 @@ function validateNotePath(vault, path) {
 }
 
 /**
+ * Builds a full, well-formed vault path for "Create note here": takes
+ * only the *name* out of whatever was typed into a path field — anything
+ * before the last `/` is discarded, since the typed text was never
+ * guaranteed to be a real folder path and may not even end in `.md` (see
+ * the Phase 4 deviation below: typing a bare name like "dwjaiodaw" and
+ * choosing the old Move option renamed the existing note to that exact
+ * extension-less string, which Obsidian then couldn't resolve as a note
+ * at all) — appends `.md` if it's missing, and prefixes the configured
+ * `newNoteFolder` (empty means the vault root, the same convention
+ * Obsidian's own "Default location for new notes" setting uses for its
+ * "Vault folder" option).
+ */
+function buildNewNotePath(typedPath, folder) {
+	const trimmed = (typedPath || '').trim();
+	const lastSlash = trimmed.lastIndexOf('/');
+	let name = lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
+	name = name.trim() || 'Untitled';
+	if (!name.toLowerCase().endsWith('.md')) name += '.md';
+	const cleanFolder = (folder || '').trim().replace(/\/+$/, '');
+	return cleanFolder ? `${cleanFolder}/${name}` : name;
+}
+
+/**
  * Phase 3's only entry point for writing into a note that already has
  * content: lists the fences it is missing and offers Append (adds just
  * those fences at the end of the note, existing content untouched) or
@@ -2299,6 +2335,15 @@ class InsertBlocksModal extends Modal {
  * note still exists at the *old* path. No branch here ever deletes a
  * note — see PLAN.md Phase 4's design decision "path changes move, never
  * delete".
+ *
+ * There is no "Move" option. There was one — `fileManager.renameFile` on
+ * the old note — but moving a note to relocate it is already handled by
+ * drag-and-drop (`handleVaultRename` follows it automatically), Move
+ * duplicated that with none of drag-and-drop's safety, and typing a bare
+ * name with no folder or `.md` extension and choosing Move renamed the
+ * existing note to that exact literal string, which Obsidian could then
+ * no longer resolve as a note at all — see the Phase 4 deviation entry
+ * below for the full bug. Removed rather than fixed in place.
  */
 class PathChangeModal extends Modal {
 	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone, onCancel, onCleanup }) {
@@ -2311,11 +2356,11 @@ class PathChangeModal extends Modal {
 		this.onDone = onDone;
 		this.onCancel = onCancel;
 		this.onCleanup = onCleanup;
-		// Set to true by Move / Create blank note there / Use this note,
-		// right before each calls `this.close()` — never by Cancel, the
-		// built-in "x" button, Esc, or a backdrop click, all of which
-		// close the modal without going through any of our own button
-		// handlers. `onClose` reads this to tell the two cases apart.
+		// Set to true by Create note here / Use this note, right before
+		// each calls `this.close()` — never by Cancel, the built-in "x"
+		// button, Esc, or a backdrop click, all of which close the modal
+		// without going through either of our own button handlers.
+		// `onClose` reads this to tell the two cases apart.
 		this.resolved = false;
 	}
 
@@ -2339,25 +2384,29 @@ class PathChangeModal extends Modal {
 		}
 	}
 
+	/**
+	 * `createPath` is computed once, up front, via `buildNewNotePath` —
+	 * never the raw `this.newPath` text as typed. That guarantees a real
+	 * `.md` name and places the note in the vault's configured
+	 * `newNoteFolder` (empty = vault root), the same "be explicit about
+	 * where" approach as Obsidian's own "Default location for new notes"
+	 * setting, rather than creating a file at whatever literal string was
+	 * typed into the field.
+	 */
 	renderEmpty(contentEl) {
-		this.titleEl.setText('Move note?');
+		const createPath = buildNewNotePath(this.newPath, this.plugin.data.settings.newNoteFolder);
+		this.titleEl.setText('Nothing exists at this location yet');
 		contentEl.createEl('p', {
-			text: `"${this.oldPath}" is being pointed at "${this.newPath}". Nothing exists there yet.`,
+			text: `"${this.oldPath}" is being pointed somewhere that doesn't exist yet. "Create note here" makes a new note at "${createPath}" — the folder set in Settings → Work Dashboard → New note location — and fills it in automatically. To move "${this.oldPath}" itself to a different path instead, drag and drop it in the file explorer; that already works and carries its content with it.`,
 		});
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
-		const createBtn = actions.createEl('button', { cls: 'work-btn', text: 'Create blank note there' });
+		const createBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Create note here' });
 		createBtn.addEventListener('click', () => {
 			this.resolved = true;
 			this.close();
-			this.createBlankAndCommit();
-		});
-		const moveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Move' });
-		moveBtn.addEventListener('click', () => {
-			this.resolved = true;
-			this.close();
-			this.moveAndCommit();
+			this.createBlankAndCommit(createPath);
 		});
 	}
 
@@ -2397,34 +2446,37 @@ class PathChangeModal extends Modal {
 		if (this.onDone) this.onDone(this.newPath);
 	}
 
-	/** Move branch: carries the populated note with it via `fileManager.renameFile`, which also repairs backlinks. Must not call Phase 3's populate — the moved note already carries its own content. */
-	async moveAndCommit() {
-		const file = resolveMarkdownFile(this.app.vault, this.oldPath);
-		if (!file) {
-			new Notice(`[work-dashboard] "${this.oldPath}" no longer exists; nothing to move`);
+	/**
+	 * Creates `createPath` (already normalized by `renderEmpty` via
+	 * `buildNewNotePath` — never the raw typed text), commits settings to
+	 * *that* real path rather than whatever was typed, then runs Phase
+	 * 3's populate so the new note is usable immediately rather than
+	 * blank. Wrapped in try/catch: `vault.create`/`createFolder` failing
+	 * (e.g. something unexpectedly already at that exact path) now
+	 * reports a Notice and leaves settings untouched, instead of the
+	 * commit silently never running because an unawaited rejection in the
+	 * button's fire-and-forget call stopped execution before it — the
+	 * second half of the same bug `buildNewNotePath` fixes the first half
+	 * of.
+	 */
+	async createBlankAndCommit(createPath) {
+		try {
+			const parentPath = createPath.split('/').slice(0, -1).join('/');
+			if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
+				await this.app.vault.createFolder(parentPath);
+			}
+			if (!this.app.vault.getAbstractFileByPath(createPath)) {
+				await this.app.vault.create(createPath, '');
+			}
+		} catch (err) {
+			new Notice(`[work-dashboard] could not create "${createPath}": ${err && err.message ? err.message : err}`);
 			return;
 		}
+		this.newPath = createPath;
 		await this.commitPathOnly();
-		const parentPath = this.newPath.split('/').slice(0, -1).join('/');
-		if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
-			await this.app.vault.createFolder(parentPath);
-		}
-		await this.app.fileManager.renameFile(file, this.newPath);
+		await this.plugin.populateConfiguredNote(createPath);
 		await this.plugin.refreshAllMarkdownViews();
-		new Notice(`[work-dashboard] moved "${this.oldPath}" to "${this.newPath}"`);
-	}
-
-	/** Create-blank branch: creates an empty note at the target, then does call Phase 3's populate, so the new note is usable immediately rather than blank — unlike Move, which never populates. */
-	async createBlankAndCommit() {
-		const parentPath = this.newPath.split('/').slice(0, -1).join('/');
-		if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
-			await this.app.vault.createFolder(parentPath);
-		}
-		await this.app.vault.create(this.newPath, '');
-		await this.commitPathOnly();
-		await this.plugin.populateConfiguredNote(this.newPath);
-		await this.plugin.refreshAllMarkdownViews();
-		new Notice(`[work-dashboard] created "${this.newPath}" and filled it in`);
+		new Notice(`[work-dashboard] created "${createPath}" and filled it in`);
 	}
 
 	/** Occupied branch: repoints settings at the already-existing target note. Phase 3's three branches then apply to it like any newly configured path — a no-op if it is already fully populated. */
@@ -2491,8 +2543,36 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			settingsKey: 'archiveNotePath',
 		});
 
+		this.renderNewNoteFolderSetting(containerEl);
+
 		this.sameNoteWarningEl = containerEl.createDiv();
 		this.renderSameNoteWarning();
+	}
+
+	/**
+	 * Where `PathChangeModal`'s "Create note here" places a new note —
+	 * the same idea as Obsidian's own "Default location for new notes"
+	 * (Settings → Files & Links), just scoped to this plugin's own
+	 * note-creation flow. No modal or file write is tied to changing this
+	 * field, so it commits on every keystroke like `renderStatus` does —
+	 * there's nothing here for a stray extra write to put at risk.
+	 */
+	renderNewNoteFolderSetting(containerEl) {
+		const settings = this.plugin.data.settings;
+		new Setting(containerEl)
+			.setName('New note location')
+			.setDesc(
+				'Where "Create note here" puts a new note when a path above doesn\'t exist yet. Leave blank for the vault root.'
+			)
+			.addText((text) => {
+				text.setPlaceholder('folder/subfolder');
+				text.setValue(settings.newNoteFolder || '');
+				text.onChange((value) => {
+					settings.newNoteFolder = value;
+					this.plugin.applySettings();
+					this.plugin.flushSave();
+				});
+			});
 	}
 
 	/**
@@ -2687,9 +2767,14 @@ module.exports = class WorkDashboard extends Plugin {
 		if (!Array.isArray(this.data.completions)) this.data.completions = [];
 		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
 		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
-		if (!this.data.settings) {
-			this.data.settings = buildDefaultData().settings;
-		}
+		// `Object.assign(buildDefaultData(), loaded)` above only replaces
+		// `settings` wholesale when `loaded` lacks that key entirely — a v3
+		// file already has one, just without `newNoteFolder` inside it, so
+		// that merge alone does not backfill it. Re-merging the default
+		// settings object underneath whatever already loaded does, for this
+		// key and every future one added the same way, without a
+		// bump-specific migration function each time.
+		this.data.settings = Object.assign(buildDefaultData().settings, this.data.settings || {});
 		this.data.schemaVersion = SCHEMA_VERSION;
 		this.saveTimer = null;
 		// Blocks a second Roll Week (or Undo) from starting while one is
