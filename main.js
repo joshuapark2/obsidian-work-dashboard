@@ -532,6 +532,66 @@ function archiveFenceEnd(noteText) {
 	return match ? match.index + match[0].length : null;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: fence scaffolds for auto-populating an empty dashboard or archive
+// note. The heading text carries nothing vault-specific, so it is safe to
+// ship to strangers. These are pure string builders; the write-safety and
+// branch-selection logic that calls them lives on the plugin class below,
+// next to `applySettings`/`archiveFileReady`/`dashboardFileReady`.
+// ---------------------------------------------------------------------------
+
+/** One { heading, fenceId } pair per dashboard-role fence, in the fixed render order. */
+const DASHBOARD_FENCE_SECTIONS = [
+	{ heading: '## Calendar', fenceId: 'work-calendar' },
+	{ heading: '## This Week - Work List', fenceId: 'work-week' },
+	{ heading: '### NEXT Week Todo:', fenceId: 'work-week-next' },
+	{ heading: '## Todo Heatmap', fenceId: 'work-heatmap' },
+];
+
+/**
+ * The archive fence's heading text and level depend on whether the note
+ * also plays the dashboard role: `##`, matching the dashboard's own
+ * heading level, when the two roles share one note (see
+ * `TEST-shared-note.md`); `#`, the level the archive navigator has always
+ * been documented under, for a dedicated archive note.
+ */
+function archiveFenceSection(isShared) {
+	return {
+		heading: isShared ? '## Todo Archive History' : '# Todo Archive History',
+		fenceId: 'work-archive',
+	};
+}
+
+/** Renders one { heading, fenceId } pair as "<heading>\n\n```<fenceId>\n```". */
+function renderFenceSection(section) {
+	return `${section.heading}\n\n\`\`\`${section.fenceId}\n\`\`\``;
+}
+
+/**
+ * Builds scaffold text for the fences in `fenceIds` (any subset of the five
+ * fence ids), always in the fixed order calendar / week / next / heatmap /
+ * archive, with the archive fence last. That ordering is load-bearing in
+ * the shared-note case: `insertArchiveEntry`'s "no month heading yet"
+ * fallback anchors on `archiveFenceEnd`, so a rolled week accumulates below
+ * the dashboard's own headings only when the archive fence is the last
+ * thing in the note, never the first.
+ */
+function buildNoteScaffold(fenceIds, isShared) {
+	const sections = DASHBOARD_FENCE_SECTIONS.filter((section) => fenceIds.includes(section.fenceId));
+	if (fenceIds.includes('work-archive')) sections.push(archiveFenceSection(isShared));
+	return sections.map(renderFenceSection).join('\n\n');
+}
+
+/** True if `noteText` already contains an opening ` ```<fenceId> ` fence anywhere. */
+function hasFence(noteText, fenceId) {
+	return noteText.includes('```' + fenceId);
+}
+
+/** The subset of `fenceIds` that `noteText` does not already have an opening fence for. */
+function missingFences(noteText, fenceIds) {
+	return fenceIds.filter((id) => !hasFence(noteText, id));
+}
+
 /**
  * Inserts `week`'s archive entry into `noteText`, newest-first within its
  * month. Returns { text, rollover }. `rollover` is true when the week's
@@ -2150,6 +2210,48 @@ function validateNotePath(vault, path) {
 	return { status: 'missing' };
 }
 
+/**
+ * Phase 3's only entry point for writing into a note that already has
+ * content: lists the fences it is missing and offers Append (adds just
+ * those fences at the end of the note, existing content untouched) or
+ * Cancel. No other code path ever writes into a non-empty note.
+ */
+class InsertBlocksModal extends Modal {
+	constructor(app, plugin, file, missingFenceIds, isShared) {
+		super(app);
+		this.plugin = plugin;
+		this.file = file;
+		this.missingFenceIds = missingFenceIds;
+		this.isShared = isShared;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Insert dashboard blocks');
+		const { contentEl } = this;
+		const plural = this.missingFenceIds.length === 1 ? '' : 's';
+		const names = this.missingFenceIds.map((id) => '`' + id + '`').join(', ');
+		contentEl.createEl('p', {
+			text: `"${this.file.path}" has content but is missing ${names}. Append the missing block${plural} to the end of the note? Everything already there is left untouched.`,
+		});
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const appendBtn = actions.createEl('button', {
+			cls: 'work-btn work-btn-primary',
+			text: 'Append the missing blocks',
+		});
+		appendBtn.addEventListener('click', () => {
+			this.close();
+			this.plugin.appendMissingFences(this.file, this.missingFenceIds, this.isShared);
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class WorkDashboardSettingTab extends PluginSettingTab {
 	constructor(app, plugin) {
 		super(app, plugin);
@@ -2204,9 +2306,9 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	 * Builds one path field: the text input (with a `NotePathSuggest`
 	 * dropdown when available), and a status line directly under it that
 	 * re-validates on every keystroke and once immediately on tab open.
-	 * Saving, `applySettings()`, and a full tab re-render all happen on
-	 * every edit so later phases (fence empty states, the Roll Week
-	 * banner) never need their own reload.
+	 * Saving, `applySettings()`, Phase 3's populate, and a full tab
+	 * re-render all happen on every edit so later phases (fence empty
+	 * states, the Roll Week banner) never need their own reload.
 	 */
 	renderPathSetting(containerEl, { name, desc, settingsKey }) {
 		const settings = this.plugin.data.settings;
@@ -2225,6 +2327,14 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 					await this.plugin.flushSave();
 					this.renderStatus(statusEl, value);
 					this.renderSameNoteWarning();
+					// Phase 3: fills an empty note in automatically, or
+					// offers InsertBlocksModal for a non-empty note
+					// missing one or more of its fences. Its own
+					// write-safety (vault.process re-check, the
+					// populatingPaths guard) is what makes it safe to
+					// call from here even though `commit` fires on every
+					// keystroke, not just on blur.
+					await this.plugin.populateConfiguredNote(value);
 					await this.plugin.refreshAllMarkdownViews();
 				};
 
@@ -2297,6 +2407,11 @@ module.exports = class WorkDashboard extends Plugin {
 		// Phase 1 of docs/plans/community-plugin-and-week-layouts.md.
 		this.rollInProgress = false;
 		this.archiveCache = null;
+		// Phase 3: in-flight guard for `populateEmptyNote`/`appendMissingFences`
+		// — refuses a second concurrent populate for a path already being
+		// written to, since a settings path commit can fire again (a rapid
+		// keystroke, a suggester click) before an earlier write settles.
+		this.populatingPaths = new Set();
 		this.applySettings();
 		this.addSettingTab(new WorkDashboardSettingTab(this.app, this));
 		// Phase 5: every live-rendered work-heatmap block registers itself
@@ -2360,6 +2475,12 @@ module.exports = class WorkDashboard extends Plugin {
 			id: 'work-dashboard-dump-heatmap-log',
 			name: 'Dump heatmap completion log',
 			callback: () => this.dumpHeatmapLog(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-insert-blocks',
+			name: 'Insert dashboard blocks into the configured notes',
+			callback: () => this.insertDashboardBlocksCommand(),
 		});
 	}
 
@@ -2851,6 +2972,113 @@ module.exports = class WorkDashboard extends Plugin {
 	/** True only when WORK_LIST_PATH resolves to an actual markdown file. */
 	dashboardFileReady() {
 		return resolveMarkdownFile(this.app.vault, WORK_LIST_PATH) !== null;
+	}
+
+	/** True when `path` is configured as both the dashboard and the archive note. */
+	isSharedNotePath(path) {
+		const settings = this.data.settings || {};
+		return !!path && path === settings.dashboardNotePath && path === settings.archiveNotePath;
+	}
+
+	/** The fence ids `path` owns, derived from which configured role(s) it currently plays. Empty when `path` is not configured as either. */
+	ownedFenceIds(path) {
+		const settings = this.data.settings || {};
+		const ids = [];
+		if (path && path === settings.dashboardNotePath) ids.push('work-calendar', 'work-week', 'work-week-next', 'work-heatmap');
+		if (path && path === settings.archiveNotePath) ids.push('work-archive');
+		return ids;
+	}
+
+	/**
+	 * Phase 3's three-branch entry point for one configured note path.
+	 * Called from a settings path commit, the Phase 4 Create-blank and
+	 * use-existing branches, and the command below — never from
+	 * `onload` or `vault.on('rename')` (a renamed note already carries
+	 * its content, and a restarted plugin must not refill a note the
+	 * owner deliberately emptied).
+	 */
+	async populateConfiguredNote(path) {
+		const file = resolveMarkdownFile(this.app.vault, path);
+		if (!file) return; // never creates a note
+		const fenceIds = this.ownedFenceIds(path);
+		if (fenceIds.length === 0) return;
+
+		const currentText = await this.app.vault.read(file);
+		if (currentText.trim() === '') {
+			await this.populateEmptyNote(file, fenceIds);
+			return;
+		}
+
+		const missing = missingFences(currentText, fenceIds);
+		if (missing.length === 0) return; // branch 3: already fully populated, do nothing
+		new InsertBlocksModal(this.app, this, file, missing, this.isSharedNotePath(path)).open();
+	}
+
+	/**
+	 * Branch 1: writes the full scaffold into `file`, but only if it is
+	 * still genuinely empty when `vault.process` hands it the text —
+	 * re-checked here rather than trusting the emptiness this method was
+	 * called with, for the same reason Phase 1 moved `insertArchiveEntry`
+	 * inside `vault.process`: `renderPathSetting`'s commit fires on every
+	 * keystroke, not just on blur, so two calls for the same path can
+	 * overlap. `populatingPaths` additionally refuses a second concurrent
+	 * populate for the same path outright.
+	 */
+	async populateEmptyNote(file, fenceIds) {
+		if (this.populatingPaths.has(file.path)) return;
+		this.populatingPaths.add(file.path);
+		try {
+			const scaffold = buildNoteScaffold(fenceIds, this.isSharedNotePath(file.path));
+			let wrote = false;
+			await this.app.vault.process(file, (currentText) => {
+				if (currentText.trim() !== '') return currentText;
+				wrote = true;
+				return scaffold;
+			});
+			if (wrote) await this.refreshAllMarkdownViews();
+		} finally {
+			this.populatingPaths.delete(file.path);
+		}
+	}
+
+	/**
+	 * Branch 2's write, run only from `InsertBlocksModal`'s Append button.
+	 * Re-checks which of `fenceIds` are still missing against the text
+	 * `vault.process` hands in, and appends only those — so a second
+	 * click (or a commit racing a suggester click) can never append a
+	 * duplicate fence. Existing content is never touched; the appended
+	 * section is separated from it by exactly one blank line.
+	 */
+	async appendMissingFences(file, fenceIds, isShared) {
+		if (this.populatingPaths.has(file.path)) return;
+		this.populatingPaths.add(file.path);
+		try {
+			let appendedAny = false;
+			await this.app.vault.process(file, (currentText) => {
+				const stillMissing = missingFences(currentText, fenceIds);
+				if (stillMissing.length === 0) return currentText;
+				appendedAny = true;
+				const block = buildNoteScaffold(stillMissing, isShared);
+				const sep = currentText.endsWith('\n\n') ? '' : currentText.endsWith('\n') ? '\n' : '\n\n';
+				return currentText + sep + block;
+			});
+			if (appendedAny) await this.refreshAllMarkdownViews();
+		} finally {
+			this.populatingPaths.delete(file.path);
+		}
+	}
+
+	/** Command entry point for Phase 3's logic, run on demand for both configured paths (deduped when they are the same note) so the scaffold can be recovered after hand-editing without touching settings. */
+	async insertDashboardBlocksCommand() {
+		const settings = this.data.settings || {};
+		const paths = [...new Set([settings.dashboardNotePath, settings.archiveNotePath].filter(Boolean))];
+		if (paths.length === 0) {
+			new Notice('[work-dashboard] set a dashboard or archive note path first, in Settings → Work Dashboard');
+			return;
+		}
+		for (const path of paths) {
+			await this.populateConfiguredNote(path);
+		}
 	}
 
 	/**
