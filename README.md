@@ -1,5 +1,98 @@
 # Work Dashboard
 
-An Obsidian plugin for an interactive weekday task board, a month calendar, a Roll Week archive flow, a Task Menu, and a tag-completion heatmap, driven from a single TODO note.
+An Obsidian plugin for an interactive weekday task board, a month calendar, a Roll Week archive flow, a Task Menu, and a tag-completion heatmap, driven from one or two notes you choose.
 
-> Setup guide coming in a later phase (see `docs/plans/community-plugin-and-week-layouts.md`).
+## What it does
+
+### Month calendar
+
+A Sunday-start month calendar rendered right inside a note. Click any day to add, edit, or remove events; each day shows up to a few event chips with a "+N more" overflow.
+
+<!-- screenshot: docs/screenshots/calendar.png -->
+
+### Weekday task board
+
+A This Week / Next Week board with real checkboxes, drag-and-drop between days, tags with their own colors, and a Task Menu for quickly adding or moving items. Roll Week archives the finished week and advances both boards by one. The board supports three layouts — Monday-Friday, Sunday-Saturday, or Monday-Sunday — chosen in Settings.
+
+<!-- screenshot: docs/screenshots/board.png -->
+
+### Tag-completion heatmap
+
+An Anki-style heatmap of when tagged tasks get checked off, with Week/Month/Year grids, two color schemes, a tag filter, hover breakdowns, streak stats, a 24-hour completion graph, and click-through from any day straight to its archived week.
+
+<!-- screenshot: docs/screenshots/heatmap.png -->
+
+## Install via BRAT (recommended)
+
+1. Install the [BRAT](https://github.com/TfTHacker/obsidian42-brat) community plugin, if you don't already have it.
+2. Open BRAT's settings and choose **Add Beta Plugin**.
+3. Enter this repository: `joshuapark2/obsidian-work-dashboard`.
+4. Enable **Work Dashboard** under Community Plugins.
+
+Updates arrive the same way every other BRAT plugin updates — BRAT checks this repository's releases and offers the new version, or you can trigger a check manually from BRAT's settings. Your notes and plugin data are never touched by an update; only the plugin's own code files are replaced.
+
+## Manual install (fallback)
+
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/joshuapark2/obsidian-work-dashboard/releases/latest).
+2. Create a folder named `work-dashboard` inside your vault's `.obsidian/plugins/` folder.
+3. Copy the three files into it.
+4. Reload Obsidian (or disable/re-enable community plugins) and enable **Work Dashboard**.
+
+## First-time setup
+
+1. Create two empty notes anywhere in your vault — one for the dashboard, one for the archive. (A single note can serve both roles; see the note below.)
+2. Open **Settings → Work Dashboard** and set:
+   - **Dashboard note** — the note that renders your calendar, week boards, and heatmap.
+   - **Archive note** — the note that finished weeks get written into when you Roll Week.
+3. As soon as a path resolves to an empty note, the plugin fills that note in by itself — you don't need to paste anything. A note that already has other content in it is never rewritten automatically; the plugin asks first (see **Manual fence setup** below for what it would add).
+4. Press **Starting Point** and choose today's date (or a past/future date, if you're backfilling or planning ahead). This anchors This Week and Next Week to the right Monday.
+5. Pick a **Week layout**: Monday to Friday, Sunday to Saturday, or Monday to Sunday. You can change this later — switching layouts never loses existing tasks, though shortening the week will ask what to do with tasks on the days that would disappear.
+
+> **One note for both roles:** if you point the Dashboard note and Archive note settings at the same note, the plugin adds all five blocks to that one note, with the archive block last. This is fully supported — Roll Week and everything else behaves the same either way.
+
+## Manual fence setup
+
+If you'd rather add the blocks yourself — for example, into a note that already has other content — paste these code fences in. Order matters only in the shared-note case below.
+
+**Dashboard note** (any one note, or combined with the archive note below):
+
+````
+## Calendar
+
+```work-calendar
+```
+
+## This Week - Work List
+
+```work-week
+```
+
+### NEXT Week Todo:
+
+```work-week-next
+```
+
+## Todo Heatmap
+
+```work-heatmap
+```
+````
+
+**Archive note:**
+
+````
+# Todo Archive History
+
+```work-archive
+```
+````
+
+**If one note serves both roles, the archive block goes last**, after the four dashboard blocks above, so Roll Week has a clear place to anchor new entries.
+
+## Backup and restore
+
+Settings → Work Dashboard → **Backups** has a **Back up now** button and a **Restore from backup** list. A backup captures the plugin's full data and the current text of both configured notes, stored locally under the plugin's own folder — never as a vault note, and never synced anywhere by the plugin itself. Restoring always takes a fresh pre-restore backup first, so a restore can itself be undone.
+
+## Updating
+
+BRAT handles updates automatically once it's tracking this repository — no manual download needed. Updating only ever replaces `main.js`, `manifest.json`, and `styles.css`; your notes, settings, and archive history are untouched.

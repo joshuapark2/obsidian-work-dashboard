@@ -42,10 +42,8 @@ const {
 // function below that already reads them keeps working unchanged. They
 // start as `let` with the 0.2.0 defaults so the plugin still has sane
 // fallbacks before `onload` runs `applySettings()` for the first time.
-let WORK_LIST_PATH =
-	'20-29 Jira Tickets and Tracking/20 Logistics/20.02 TODO Work List.md';
-let ARCHIVE_PATH =
-	'20-29 Jira Tickets and Tracking/20 Logistics/20.05 Todo Archive 2026.md';
+let WORK_LIST_PATH = '';
+let ARCHIVE_PATH = '';
 // The archive note's own name pins it to 2026; a rolled week whose Monday
 // falls past this year cannot be filed under an existing month heading in
 // this note and instead gets a new "# <year>" section (see insertArchiveEntry).
@@ -523,8 +521,8 @@ function importWeekBlock(lines, tags, anchorDate) {
 }
 
 // ---------------------------------------------------------------------------
-// week skeleton: blank next-week template, matching the pre-existing 20.02
-// pattern (Meeting(s) + SCRUM, Todo + one empty subtask, Friday's variant).
+// week skeleton: blank next-week template, matching the dashboard note's
+// pre-existing pattern (Meeting(s) + SCRUM, Todo + one empty subtask, Friday's variant).
 // Used both for first-run default data and by Roll Week (Phase 7) to build
 // the fresh next-week block.
 // ---------------------------------------------------------------------------
@@ -623,8 +621,8 @@ function todayIsoDateLocal() {
 
 // ---------------------------------------------------------------------------
 // archive entry builder (Roll Week): serializes a finished week into the
-// 20.05 heading shape and finds where to insert it. Kept pure (string in,
-// string out) so it is testable without touching the vault.
+// archive note's heading shape and finds where to insert it. Kept pure
+// (string in, string out) so it is testable without touching the vault.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1791,7 +1789,7 @@ class RollWeekConfirmModal extends Modal {
 		const creatingLabel = weekRangeLabel({ monday: formatIsoDate(creatingMonday), note: '' });
 
 		contentEl.createEl('p', {
-			text: `Archive "${archivingLabel}" into 20.05, promote "${promotedLabel}" to This Week, and create a new Next Week: "${creatingLabel}".`,
+			text: `Archive "${archivingLabel}" into the archive note, promote "${promotedLabel}" to This Week, and create a new Next Week: "${creatingLabel}".`,
 		});
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
@@ -2013,8 +2011,8 @@ class DayEventsModal extends Modal {
 
 // ---------------------------------------------------------------------------
 // archive navigator (Phase 9): month chips plus a per-week progress list,
-// built entirely from parsing 20.05's own headings and checkbox lines so
-// there is no duplicated state to drift from the archive's real content.
+// built entirely from parsing the archive note's own headings and checkbox
+// lines so there is no duplicated state to drift from the archive's real content.
 // Cached against the file's mtime, so re-renders between edits are free.
 // ---------------------------------------------------------------------------
 
@@ -4572,7 +4570,7 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Forces every open view onto 20.02 to fully rebuild, so edits made in the
+	 * Forces every open view onto the dashboard note to fully rebuild, so edits made in the
 	 * Task Menu modal (which mutates `this.data` directly, bypassing the
 	 * cached live-preview code block widgets) are visible in both Reading and
 	 * Live Preview mode as soon as the modal closes. `setViewState` back to
@@ -5067,7 +5065,7 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Archives This Week into 20.05, promotes Next Week to This Week, and
+	 * Archives This Week into the archive note, promotes Next Week to This Week, and
 	 * seeds a fresh blank Next Week. Snapshots the archive note text plus
 	 * both weeks' data first, so Undo last roll can restore both in one step.
 	 *
@@ -5194,7 +5192,7 @@ module.exports = class WorkDashboard extends Plugin {
 		rerender();
 	}
 
-	/** Parses 20.05 into { months } once per mtime, so repeated re-renders between edits never re-scan the file (see PLAN.md Phase 10 performance notes). */
+	/** Parses the archive note into { months } once per mtime, so repeated re-renders between edits never re-scan the file (see PLAN.md Phase 10 performance notes). */
 	async getArchiveStructure() {
 		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
 		if (!file) return null;
@@ -5470,8 +5468,8 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Scrolls 20.05 to a heading by its exact text, the same way clicking
-	 * an internal `[[#Heading]]` link does. If 20.05 is already open in a
+	 * Scrolls the archive note to a heading by its exact text, the same way clicking
+	 * an internal `[[#Heading]]` link does. If the archive note is already open in a
 	 * leaf, that leaf is revealed and scrolled in place rather than left to
 	 * `openLinkText`'s own "current leaf" resolution: a click originating
 	 * inside a rendered code-block widget (the archive navigator row, or a
@@ -5480,7 +5478,7 @@ module.exports = class WorkDashboard extends Plugin {
 	 * usable for `openLinkText(..., false)` to reuse and it opens a new
 	 * tab every time instead — confirmed live, not a theoretical risk. A
 	 * new leaf is still opened, via the original `openLinkText` path, only
-	 * when 20.05 is not open anywhere yet. Only the week row click (and
+	 * when the archive note is not open anywhere yet. Only the week row click (and
 	 * the heatmap's day click) uses this; Latest, the arrows, and the
 	 * month chips just change which month's weeks the navigator lists.
 	 */
@@ -5510,7 +5508,7 @@ module.exports = class WorkDashboard extends Plugin {
 			.find((l) => l.view && l.view.file && l.view.file.path === ARCHIVE_PATH);
 		const editor = leaf && leaf.view && leaf.view.editor;
 		if (!editor) {
-			new Notice('[work-dashboard] could not fold weeks: 20.05 is not open in an editable view');
+			new Notice('[work-dashboard] could not fold weeks: the archive note is not open in an editable view');
 			return;
 		}
 
@@ -5525,7 +5523,7 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Reads 20.02's live This Week / Next Week blocks, imports each, then
+	 * Reads the dashboard note's live This Week / Next Week blocks, imports each, then
 	 * re-serializes and diffs against the original text. Writes nothing.
 	 * Logs a per-week summary to the console and surfaces a pass/fail Notice.
 	 */

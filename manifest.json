@@ -3,7 +3,8 @@
   "name": "Work Dashboard",
   "version": "0.3.0",
   "minAppVersion": "1.4.0",
-  "description": "Interactive month calendar, weekday task board, Roll Week, Task Menu, and a tag-completion heatmap for the work TODO list.",
-  "author": "",
+  "description": "Interactive month calendar, weekday task board, Roll Week, Task Menu, and a tag-completion heatmap, driven from notes you choose.",
+  "author": "joshuapark2",
+  "authorUrl": "https://github.com/joshuapark2",
   "isDesktopOnly": false
 }
