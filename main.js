@@ -50,6 +50,12 @@ let ARCHIVE_PATH =
 // falls past this year cannot be filed under an existing month heading in
 // this note and instead gets a new "# <year>" section (see insertArchiveEntry).
 let ARCHIVE_NOTE_YEAR = 2026;
+// Phase 7: which days `dayOrder()`/`dayOffset()` derive, pushed by
+// `applySettings()` from `settings.weekLayout` the same way the three
+// variables above are. `week.monday` itself never changes meaning across
+// layouts (see the plan's "Week span is derived, never stored" design
+// decision) — only which days are shown and how far each sits from it.
+let WEEK_LAYOUT = 'mon-fri';
 
 /**
  * Resolves a vault path to a markdown TFile, strictly. A path that matches a
@@ -175,17 +181,65 @@ function resolveMonday(mm, dd, isoWeek, weeksDenom, anchorDate) {
 // and CSS.
 // ---------------------------------------------------------------------------
 
-const DAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri'];
-
 const DAY_INFO = {
 	mon: { name: 'Monday', color: '#9E843E' },
 	tue: { name: 'Tuesday', color: '#5E2222' },
 	wed: { name: 'Wednesday', color: '#2C4670' },
 	thu: { name: 'Thursday', color: '#325C32' },
 	fri: { name: 'Friday', color: '#573885' },
+	// Phase 7: colors already in use throughout the owner's own
+	// `14.01 Daily Todo List.md` convention (see the plan's feasibility
+	// evidence), reused rather than inventing a new palette.
+	sat: { name: 'Saturday', color: '#413A3A' },
+	sun: { name: 'Sunday', color: '#754210' },
 };
 
 const NAME_TO_KEY = Object.fromEntries(Object.entries(DAY_INFO).map(([key, v]) => [v.name, key]));
+
+/**
+ * Replaces the old `DAY_ORDER` constant. Returns the seven-or-five day keys
+ * a board/serializer/importer should iterate, in display order, for the
+ * current `WEEK_LAYOUT`. `mon-fri` is both the default and the fallback for
+ * an unrecognized value, so a corrupt or pre-settings `data.json` degrades
+ * to the 0.2.0 behavior rather than throwing.
+ */
+function dayOrder() {
+	switch (WEEK_LAYOUT) {
+		case 'sun-sat':
+			return ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+		case 'mon-sun':
+			return ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+		default:
+			return ['mon', 'tue', 'wed', 'thu', 'fri'];
+	}
+}
+
+/**
+ * Days from the week's stored Monday to `dayKey`, for the current
+ * `WEEK_LAYOUT` — see the plan's "Week span is derived, never stored"
+ * design decision. `sun` is `-1` under `sun-sat` (the Sunday just before
+ * that Monday) and `+6` under `mon-sun` (the Sunday that ends it); `sat` is
+ * `+5` under both seven-day layouts, since Saturday sits in the same place
+ * relative to Monday either way.
+ */
+function dayOffset(dayKey) {
+	const table = {
+		'mon-fri': { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4 },
+		'sun-sat': { sun: -1, mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5 },
+		'mon-sun': { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 },
+	};
+	return (table[WEEK_LAYOUT] || table['mon-fri'])[dayKey];
+}
+
+/** The first and last calendar date (UTC midnight Date) `week` spans under the current `WEEK_LAYOUT`, derived from `week.monday` and `dayOrder()` — never stored on the week itself. */
+function weekSpan(week) {
+	const monday = parseIsoDate(week.monday);
+	const order = dayOrder();
+	return {
+		start: addDays(monday, dayOffset(order[0])),
+		end: addDays(monday, dayOffset(order[order.length - 1])),
+	};
+}
 
 /**
  * Tag color presets, sourced from the vault's own Highlightr palette
@@ -262,13 +316,30 @@ function applyTagSelectColor(selectEl, tag) {
 	}
 }
 
-/** Builds "MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note, no leading dash. */
+/**
+ * Builds "MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note, no
+ * leading dash. Per the plan's Phase 7 text literally — "use
+ * weekSpan(week).end instead of addDays(monday, 4)" — only the range's end
+ * moves to `weekSpan(week).end`; the range's start stays `week.monday`
+ * itself, unchanged across layouts. Week numbers still come from
+ * `isoWeekInfo(week.monday)`, unaffected either way.
+ *
+ * Note (see Deviations in docs/plans/...): the design-decision table
+ * describes `sun-sat`'s "displayed and serialized span" as Monday-1 ..
+ * Monday+5, which would make this label's *start* Sunday's date too. That
+ * is not implemented here — doing so would also require changing
+ * `HEADER_RE`/`resolveMonday`/`importWeekBlock`, none of which are in
+ * Phase 7's file list, and Phase 7's own verify step only checks a
+ * byte-identical round trip under `mon-fri`, where `monday` and
+ * `weekSpan(week).start` are identical regardless. Flagged for a decision
+ * before Phase 9's importer work, not silently resolved.
+ */
 function weekRangeLabel(week) {
 	const monday = parseIsoDate(week.monday);
-	const friday = addDays(monday, 4);
+	const { end } = weekSpan(week);
 	const { isoYear, week: isoWeek } = isoWeekInfo(monday);
 	const weeksDenom = isoWeeksInYear(isoYear);
-	const range = `${formatMonthDay(monday)} - ${formatMonthDay(friday)}`;
+	const range = `${formatMonthDay(monday)} - ${formatMonthDay(end)}`;
 	const label = `${range} (Week ${isoWeek}/${weeksDenom})`;
 	return week.note ? `${label} - ${week.note}` : label;
 }
@@ -296,7 +367,7 @@ function serializeDayBlock(dayKey, items, tags) {
 /** Builds the full header line + five day blocks for one week, newline-joined. */
 function serializeWeek(week, tags) {
 	const lines = [serializeHeaderLine(week)];
-	for (const dayKey of DAY_ORDER) {
+	for (const dayKey of dayOrder()) {
 		lines.push(serializeDayBlock(dayKey, (week.days || {})[dayKey] || [], tags));
 	}
 	return lines.join('\n');
@@ -416,7 +487,7 @@ function blankDayItems(dayKey) {
 /** Builds a blank week data object for `monday` (a UTC Date), optionally with a note. */
 function blankWeekSkeleton(monday, note) {
 	const days = {};
-	for (const dayKey of DAY_ORDER) days[dayKey] = blankDayItems(dayKey);
+	for (const dayKey of dayOrder()) days[dayKey] = blankDayItems(dayKey);
 	return { monday: formatIsoDate(monday), note: note || '', days };
 }
 
@@ -489,12 +560,17 @@ function todayIsoDateLocal() {
 // string out) so it is testable without touching the vault.
 // ---------------------------------------------------------------------------
 
-/** Builds "### Week N - MM.DD - MM.DD[ - note]", no weeks-in-year denominator (the archive heading format, distinct from the live week label). */
+/**
+ * Builds "### Week N - MM.DD - MM.DD[ - note]", no weeks-in-year
+ * denominator (the archive heading format, distinct from the live week
+ * label). Same literal-Phase-7-text choice as `weekRangeLabel` above: only
+ * the end moves to `weekSpan(week).end`, the start stays `week.monday`.
+ */
 function archiveWeekHeading(week) {
 	const monday = parseIsoDate(week.monday);
-	const friday = addDays(monday, 4);
+	const { end } = weekSpan(week);
 	const { week: isoWeek } = isoWeekInfo(monday);
-	const range = `${formatMonthDay(monday)} - ${formatMonthDay(friday)}`;
+	const range = `${formatMonthDay(monday)} - ${formatMonthDay(end)}`;
 	const base = `### Week ${isoWeek} - ${range}`;
 	return week.note ? `${base} - ${week.note}` : base;
 }
@@ -510,7 +586,7 @@ function deindentOneTab(text) {
 /** Builds the five de-indented day blocks (no header bullet; the archive heading line replaces it). */
 function serializeWeekBodyForArchive(week, tags) {
 	const lines = [];
-	for (const dayKey of DAY_ORDER) {
+	for (const dayKey of dayOrder()) {
 		lines.push(serializeDayBlock(dayKey, (week.days || {})[dayKey] || [], tags));
 	}
 	return deindentOneTab(lines.join('\n'));
@@ -802,7 +878,7 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 /** Renders one weekday card: colored accent, today ring, and the nested item list. */
 function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
 	const info = DAY_INFO[dayKey];
-	const dayIndex = DAY_ORDER.indexOf(dayKey);
+	const dayIndex = dayOrder().indexOf(dayKey);
 	const monday = parseIsoDate(week.monday);
 	const cardDate = addDays(monday, dayIndex);
 
@@ -829,10 +905,10 @@ function renderWeekBoard(containerEl, week, plugin, ctx) {
 	const board = containerEl.createDiv({ cls: 'work-week-board' });
 	const topRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-top' });
 	const bottomRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-bottom' });
-	for (const dayKey of DAY_ORDER.slice(0, 3)) {
+	for (const dayKey of dayOrder().slice(0, 3)) {
 		renderDayCard(topRow, week, dayKey, plugin, ctx);
 	}
-	for (const dayKey of DAY_ORDER.slice(3)) {
+	for (const dayKey of dayOrder().slice(3)) {
 		renderDayCard(bottomRow, week, dayKey, plugin, ctx);
 	}
 	return board;
@@ -1099,7 +1175,7 @@ class TaskMenuModal extends Modal {
 		});
 
 		const daysWrap = section.createDiv({ cls: 'work-tm-days' });
-		for (const dayKey of DAY_ORDER) {
+		for (const dayKey of dayOrder()) {
 			this.renderDaySection(daysWrap, weekKey, week, dayKey);
 		}
 	}
@@ -2048,15 +2124,28 @@ function dayTotalsFor(completions, tagSet, dateKey) {
 	return perTag;
 }
 
-/** The 7 "YYYY-MM-DD" keys of the Sunday-start week whose Monday is `mondayIso` ("YYYY-MM-DD"), in calendar-component terms only (no timezone shift), so they compare directly against heatmap date keys. Returns `[]` for a falsy `mondayIso`. */
-function weekDateKeysFromMonday(mondayIso) {
-	if (!mondayIso) return [];
-	const monday = parseIsoDate(mondayIso);
+/**
+ * Replaces `weekDateKeysFromMonday`. The "YYYY-MM-DD" keys (calendar
+ * components only, no timezone shift, so they compare directly against
+ * heatmap date keys) of every day `week` actually spans under the current
+ * `WEEK_LAYOUT`, read via `weekSpan(week)` rather than a hardcoded
+ * Sunday-to-Saturday padding around `week.monday`. Returns `[]` for a
+ * falsy `week` or `week.monday`.
+ *
+ * Consequence, deliberately kept (see Phase 7 of the plan): under
+ * `mon-fri`, this no longer includes the Saturday/Sunday that used to be
+ * padded on either side of the five stored weekdays. Clicking those two
+ * days in the heatmap now falls through to "no archived week found"
+ * instead of "this week is not archived yet" — correct, since no
+ * `mon-fri` archive heading ever covers them.
+ */
+function liveWeekDateKeys(week) {
+	if (!week || !week.monday) return [];
+	const { start, end } = weekSpan(week);
+	const totalDays = Math.round((end - start) / (24 * 3600 * 1000));
 	const keys = [];
-	for (let i = -1; i < 6; i++) {
-		// i = -1 covers the Sunday just before Monday, since the heatmap's
-		// weeks are Sunday-start but `monday` is the week's first workday.
-		const d = addDays(monday, i);
+	for (let i = 0; i <= totalDays; i++) {
+		const d = addDays(start, i);
 		keys.push(`${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`);
 	}
 	return keys;
@@ -3559,7 +3648,7 @@ module.exports = class WorkDashboard extends Plugin {
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			const week = this.data[weekKey];
 			if (!week) continue;
-			for (const dayKey of DAY_ORDER) {
+			for (const dayKey of dayOrder()) {
 				for (const item of (week.days || {})[dayKey] || []) consider(item.id);
 			}
 		}
@@ -3587,7 +3676,7 @@ module.exports = class WorkDashboard extends Plugin {
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			const week = this.data[weekKey];
 			if (!week) continue;
-			for (const dayKey of DAY_ORDER) {
+			for (const dayKey of dayOrder()) {
 				for (const item of (week.days || {})[dayKey] || []) {
 					if (seen.has(item.id)) {
 						const oldId = item.id;
@@ -3717,7 +3806,7 @@ module.exports = class WorkDashboard extends Plugin {
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			const week = this.data[weekKey];
 			if (!week) continue;
-			for (const dayKey of DAY_ORDER) {
+			for (const dayKey of dayOrder()) {
 				for (const item of (week.days || {})[dayKey] || []) {
 					if (seen.has(item.id)) dupes.add(item.id);
 					seen.add(item.id);
@@ -3736,7 +3825,7 @@ module.exports = class WorkDashboard extends Plugin {
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			const week = this.data[weekKey];
 			if (!week) continue;
-			for (const dayKey of DAY_ORDER) {
+			for (const dayKey of dayOrder()) {
 				for (const item of (week.days || {})[dayKey] || []) {
 					if (item.tagId === tagId) item.tagId = null;
 				}
@@ -4032,6 +4121,7 @@ module.exports = class WorkDashboard extends Plugin {
 		WORK_LIST_PATH = settings.dashboardNotePath || '';
 		ARCHIVE_PATH = settings.archiveNotePath || '';
 		ARCHIVE_NOTE_YEAR = settings.archiveBaseYear || new Date().getFullYear();
+		WEEK_LAYOUT = settings.weekLayout || 'mon-fri';
 		this.archiveCache = null;
 	}
 
@@ -5655,8 +5745,8 @@ module.exports = class WorkDashboard extends Plugin {
 	/** Whether `dateKey` falls in This Week or Next Week — i.e. it has no archive heading yet, so a click should show a Notice instead of navigating. */
 	heatmapIsLiveWeekDate(dateKey) {
 		return (
-			weekDateKeysFromMonday(this.data.thisWeek.monday).includes(dateKey) ||
-			weekDateKeysFromMonday(this.data.nextWeek.monday).includes(dateKey)
+			liveWeekDateKeys(this.data.thisWeek).includes(dateKey) ||
+			liveWeekDateKeys(this.data.nextWeek).includes(dateKey)
 		);
 	}
 
