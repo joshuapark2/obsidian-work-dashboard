@@ -806,6 +806,199 @@ function insertArchiveEntry(noteText, week, tags) {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 9: opt-in legacy archive import. Everything below is pure (string
+// in, report or string out) so it is testable without touching the vault.
+// Two commands only call into it (`dryRunLegacyImport`, `importLegacyArchive`
+// on the plugin class, further down) — nothing in the settings tab or any
+// fence triggers this, and nothing runs automatically on detecting a
+// non-matching archive, per the plan's "commands only" rule. The plugin
+// never rewrites what it can't confidently parse; see `analyzeLegacyArchive`'s
+// doc comment for exactly what "confidently" means here.
+// ---------------------------------------------------------------------------
+
+/** A legacy week-bullet header line, tolerant of leading indent and of a trailing note joined by "-" or any other punctuation (the 14.01 feasibility sample includes "-> Sushi Kingdom", not just "- note"). Unlike `HEADER_RE`, this does not anchor the whole line with `$]` after the note group, so trailing punctuation variance in real data doesn't reject an otherwise-good header. */
+const LEGACY_HEADER_RE = /^\s*-\s*(\d{2})\.(\d{2})\s*-\s*(\d{2})\.(\d{2})\s*\(Week\s*(\d+)\/(\d+)\)(?:\s*[-:]*\s*(.*))?$/;
+
+/** A legacy item line: one or more leading tabs, then a bullet, optionally a checkbox. Same shape as `ITEM_RE`, just tolerant of extra space around the dash/brackets that the canonical serializer never produces but hand-edited legacy notes sometimes have. */
+const LEGACY_ITEM_RE = /^(\t+)-\s*(?:\[([ xXoO])\]\s*(.*)|(.*))$/;
+
+/** Number of leading tab characters on `line`. Legacy notes observed in the feasibility section use tabs for both shapes (`<mark>` and plain-text), so this is the one indentation unit this importer understands; a line indented with spaces instead of tabs simply won't register as "deeper" than its day marker and is reported as unparseable rather than guessed at. */
+function tabIndentOf(line) {
+	let n = 0;
+	while (line[n] === '\t') n++;
+	return n;
+}
+
+/**
+ * Resolves a bullet line to a day key, whether it's the canonical
+ * `<mark style="...">Monday</mark>` shape or either of the two legacy
+ * shapes from the feasibility section: a plain-text day name, or the same
+ * name wrapped in `**bold**`. Returns `null` for anything else (including
+ * a week-header line, which never reduces to a bare day name). Matching
+ * all three shapes through one function — strip the bullet dash, strip
+ * `<mark>`/`</mark>`/`**`, look up what's left in `NAME_TO_KEY` — is
+ * deliberately simpler than three separate regexes, since the thing that
+ * actually varies between the shapes is markup around an otherwise
+ * identical day name, not the name itself.
+ */
+function legacyDayKeyFromLine(line) {
+	const bulletMatch = line.match(/^\t*-\s*(.*)$/);
+	if (!bulletMatch) return null;
+	const stripped = bulletMatch[1]
+		.replace(/<mark[^>]*>/gi, '')
+		.replace(/<\/mark>/gi, '')
+		.replace(/\*\*/g, '')
+		.trim();
+	return NAME_TO_KEY[stripped] || null;
+}
+
+/** The HTML comment written immediately above every block `importLegacyArchive` actually converts, so a converted region is identifiable later and never mistaken for something the owner wrote by hand. */
+function buildLegacyImportComment() {
+	return `<!-- work-dashboard: auto-converted from legacy format by Work Dashboard's legacy importer on ${todayIsoDateLocal()} -->`;
+}
+
+/**
+ * Scans `noteText` for legacy week-bullet blocks and classifies each one
+ * `convertible` (parsed cleanly, a `week` object is ready to serialize) or
+ * `partial` (a header line was found, but something after it didn't fit
+ * the expected shape, so the *whole* block is left alone — this importer
+ * never converts part of a week and leaves the rest). Every line that
+ * isn't inside some block's own range — free prose, an image, a link, or
+ * anything else interleaved between weeks per the feasibility section —
+ * is counted in `outsideBlockLineCount` and is never touched by either
+ * command, which is also why a block's own range stops at the first line
+ * that doesn't fit: a block never swallows the prose that follows it.
+ *
+ * `tags` is carried through unchanged on the returned report so
+ * `applyLegacyArchiveImport` can serialize with it later without a second
+ * scan; `anchorDate` disambiguates each header's year-less Monday exactly
+ * as `resolveMonday` already does for the canonical importer.
+ */
+function analyzeLegacyArchive(noteText, tags, anchorDate) {
+	const lines = noteText.split('\n');
+	const convertible = [];
+	const partial = [];
+	let outsideBlockLineCount = 0;
+	let i = 0;
+
+	while (i < lines.length) {
+		const headerMatch = lines[i].match(LEGACY_HEADER_RE);
+		if (!headerMatch) {
+			outsideBlockLineCount++;
+			i++;
+			continue;
+		}
+
+		const blockStart = i;
+		const days = {};
+		let currentDayKey = null;
+		let currentMarkerTabs = 0;
+		let reason = null;
+		let j = i + 1;
+
+		while (j < lines.length) {
+			const line = lines[j];
+			if (line.trim() === '') {
+				j++;
+				continue;
+			}
+			if (/^#{1,6}\s/.test(line)) break; // a heading always ends the block
+			if (LEGACY_HEADER_RE.test(line)) break; // the next week's header ends this one
+
+			const dayKey = legacyDayKeyFromLine(line);
+			if (dayKey) {
+				if (days[dayKey]) {
+					reason = `day "${dayKey}" appears twice in this block`;
+					break;
+				}
+				currentDayKey = dayKey;
+				currentMarkerTabs = tabIndentOf(line);
+				days[currentDayKey] = [];
+				j++;
+				continue;
+			}
+
+			const itemMatch = line.match(LEGACY_ITEM_RE);
+			if (itemMatch && currentDayKey && tabIndentOf(line) > currentMarkerTabs) {
+				const [, tabs, checkbox, checkedText, plainText] = itemMatch;
+				const indent = tabs.length - currentMarkerTabs - 1;
+				const isSub = checkbox !== undefined;
+				let text = isSub ? checkedText : plainText;
+				let tagId = null;
+				const tagMatch = (text || '').match(/^(.*) \(([^()]+)\)$/);
+				if (tagMatch) {
+					const existingTag = (tags || []).find((t) => t.name === tagMatch[2]);
+					if (existingTag) {
+						text = tagMatch[1];
+						tagId = existingTag.id;
+					}
+				}
+				days[currentDayKey].push({
+					id: nextId('i'),
+					text,
+					type: isSub ? 'sub' : 'main',
+					indent,
+					...(isSub ? { done: checkbox.toLowerCase() === 'x' } : {}),
+					tagId,
+				});
+				j++;
+				continue;
+			}
+
+			// Doesn't fit the week-block shape at all: end the block here
+			// without consuming this line, so it falls outside any block
+			// on the next pass through the outer loop instead of being
+			// swallowed into a week it isn't part of.
+			break;
+		}
+
+		if (reason === null) {
+			const [, mm, dd, , , weekStr, denomStr, note] = headerMatch;
+			try {
+				const monday = resolveMonday(Number(mm), Number(dd), Number(weekStr), Number(denomStr), anchorDate);
+				convertible.push({
+					startLine: blockStart,
+					endLine: j,
+					week: { monday: formatIsoDate(monday), note: (note || '').trim(), days },
+				});
+			} catch (err) {
+				reason = `could not resolve a Monday for this header: ${err.message}`;
+			}
+		}
+
+		if (reason !== null) {
+			partial.push({ startLine: blockStart, endLine: j, reason, preview: lines.slice(blockStart, Math.min(j, blockStart + 3)).join(' / ') });
+		}
+
+		i = j;
+	}
+
+	return { convertible, partial, outsideBlockLineCount, totalLines: lines.length, tags };
+}
+
+/**
+ * Applies `report`'s `convertible` blocks to `noteText`, replacing each
+ * one in place with an explanatory comment plus the canonical
+ * `### Week ...` heading and day blocks — reusing `buildArchiveEntry`, the
+ * exact same heading+body builder Roll Week itself writes, so a converted
+ * legacy week is byte-for-byte the same shape a freshly-rolled one would
+ * be. `partial` blocks and everything `outsideBlockLineCount` counted are
+ * never touched: only the line ranges listed in `convertible` are ever
+ * replaced. Blocks are applied highest-line-number first so replacing one
+ * never shifts the line numbers a later (in this loop, earlier-in-file)
+ * replacement still needs.
+ */
+function applyLegacyArchiveImport(noteText, report) {
+	const lines = noteText.split('\n');
+	const sorted = [...report.convertible].sort((a, b) => b.startLine - a.startLine);
+	for (const block of sorted) {
+		const replacement = [buildLegacyImportComment(), buildArchiveEntry(block.week, report.tags)];
+		lines.splice(block.startLine, block.endLine - block.startLine, ...replacement.join('\n').split('\n'));
+	}
+	return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // board rendering: builds the 3-over-2 weekday card grid from a week's data.
 // Shared by work-week (This Week, with toolbar) and work-week-next (board
 // only). Checkbox clicks mutate the in-memory item and schedule a debounced
@@ -3572,6 +3765,22 @@ module.exports = class WorkDashboard extends Plugin {
 			name: 'Insert dashboard blocks into the configured notes',
 			callback: () => this.insertDashboardBlocksCommand(),
 		});
+
+		// Phase 9: commands only. Nothing in the settings tab or any fence
+		// triggers either of these, and neither runs automatically on
+		// detecting a non-matching archive — see the plan's "commands
+		// only" rule.
+		this.addCommand({
+			id: 'work-dashboard-dry-run-legacy-import',
+			name: 'Dry-run legacy archive import',
+			callback: () => this.dryRunLegacyImport(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-import-legacy-archive',
+			name: 'Import legacy archive (writes)',
+			callback: () => this.importLegacyArchive(),
+		});
 	}
 
 	async onunload() {
@@ -5158,6 +5367,81 @@ module.exports = class WorkDashboard extends Plugin {
 			allOk
 				? '[work-dashboard] dry-run import: byte-identical round trip for This Week and Next Week'
 				: '[work-dashboard] dry-run import: MISMATCH, see console for details'
+		);
+	}
+
+	/** Shared anchor date for `resolveMonday` inside both legacy-import commands: the middle of `ARCHIVE_NOTE_YEAR` (falling back to the current year if unset), since a historical archive note has no other obvious anchor to disambiguate a header's year-less Monday against. */
+	legacyImportAnchorDate() {
+		return new Date(Date.UTC(ARCHIVE_NOTE_YEAR || new Date().getFullYear(), 6, 1));
+	}
+
+	/**
+	 * Phase 9, command 1: scans the configured archive note and reports —
+	 * to the console in full, and as a one-line summary Notice — which
+	 * legacy week bullets `analyzeLegacyArchive` can convert cleanly,
+	 * which it can only partially make sense of (left untouched either
+	 * way), and how many lines sit outside any week block entirely (free
+	 * prose, images, links). Writes nothing, per the plan's "commands
+	 * only" rule — there is no write path in this method at all.
+	 */
+	async dryRunLegacyImport() {
+		if (!this.archiveFileReady()) {
+			new Notice('[work-dashboard] no archive note is configured — set one in Settings → Work Dashboard');
+			return;
+		}
+		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+		const text = await this.app.vault.read(file);
+		const report = analyzeLegacyArchive(text, this.data.tags, this.legacyImportAnchorDate());
+
+		console.log(
+			`[work-dashboard] legacy import dry run: ${report.convertible.length} convertible, ${report.partial.length} partial (left untouched), ${report.outsideBlockLineCount}/${report.totalLines} line(s) outside any week block`
+		);
+		for (const block of report.convertible) {
+			console.log(
+				`[work-dashboard]   convertible lines ${block.startLine + 1}-${block.endLine}: -> ${archiveWeekHeading(block.week)}, days found: ${Object.keys(block.week.days).join(', ') || '(none)'}`
+			);
+		}
+		for (const block of report.partial) {
+			console.log(`[work-dashboard]   partial lines ${block.startLine + 1}-${block.endLine} (left untouched): ${block.reason} — "${block.preview}"`);
+		}
+
+		new Notice(
+			`[work-dashboard] dry run: ${report.convertible.length} week(s) convertible, ${report.partial.length} partial (left untouched), ${report.outsideBlockLineCount} line(s) outside any week block. Writes nothing — see console for the full report.`
+		);
+	}
+
+	/**
+	 * Phase 9, command 2: writes a backup first, then converts only the
+	 * blocks `analyzeLegacyArchive` reported as fully convertible,
+	 * leaving every partial block and every line outside a block exactly
+	 * where it was. The scan and the write happen inside the same
+	 * `vault.process` callback, against the text `process` hands it —
+	 * the same discipline Phase 1 established for Roll Week — so this
+	 * can never act on a stale read of the note.
+	 */
+	async importLegacyArchive() {
+		if (!this.archiveFileReady()) {
+			new Notice('[work-dashboard] no archive note is configured — set one in Settings → Work Dashboard');
+			return;
+		}
+		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+		await this.writeBackup('legacy-import');
+
+		const anchorDate = this.legacyImportAnchorDate();
+		let convertedCount = 0;
+		let partialCount = 0;
+		await this.app.vault.process(file, (currentText) => {
+			const report = analyzeLegacyArchive(currentText, this.data.tags, anchorDate);
+			convertedCount = report.convertible.length;
+			partialCount = report.partial.length;
+			if (convertedCount === 0) return currentText;
+			return applyLegacyArchiveImport(currentText, report);
+		});
+
+		await this.refreshFenceCompleteness(ARCHIVE_PATH);
+		await this.refreshAllMarkdownViews();
+		new Notice(
+			`[work-dashboard] legacy import: converted ${convertedCount} week(s); ${partialCount} partial block(s) left untouched. A backup was written first.`
 		);
 	}
 
