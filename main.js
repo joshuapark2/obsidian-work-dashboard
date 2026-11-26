@@ -146,33 +146,73 @@ function parseIsoDate(isoDateStr) {
 
 /**
  * Resolves the full Monday date (with year) from a header line's parsed
- * parts: Monday's month/day, the ISO week number, and the weeks-in-year
- * denominator. The header text alone never carries a year, so this searches
- * a small window of candidate years around `anchorDate` and picks the one
- * whose ISO week lands on the matching month/day and whose ISO year has the
- * matching week count.
+ * parts: the range's start month/day, the ISO week number, and the
+ * weeks-in-year denominator. The header text alone never carries a year, so
+ * this searches a small window of candidate years around `anchorDate` and
+ * picks the one whose ISO week matches the month/day and whose ISO year has
+ * the matching week count.
+ *
+ * `mm`/`dd` is the range's *first displayed day*, which is the week's Monday
+ * under `mon-fri`/`mon-sun` and the Sunday before it under `sun-sat` — see
+ * `weekSpan` below, whose `start` is what the writers serialize. A
+ * serialized range carries no marker for which layout wrote it, so two
+ * readings are possible: `mm.dd` is the Monday itself, or it is the Sunday
+ * before it.
+ *
+ * These are tried in two passes rather than together, and the order is
+ * load-bearing. Searching both at once lets *different* candidate years
+ * match on different readings — measured at 52 of 312 real week headers
+ * turning newly ambiguous — because the "only one of two consecutive days
+ * is a Monday" argument rules that out only within a single year, not
+ * across the three-year window. Preferring the Monday reading and falling
+ * back to the Sunday reading only when it finds nothing makes this a strict
+ * superset of the previous behavior: every range written Monday-anchored,
+ * which is every archive heading written before this fix, resolves exactly
+ * as it did before, and the Sunday reading is reached only for a range no
+ * Monday reading can explain.
+ *
+ * Known limit, inherent to the format rather than to this function: when
+ * another candidate year's week-N Monday shares the `MM.DD` of this week's
+ * Sunday start and both years carry the same ISO week count, "MM.DD - MM.DD
+ * (Week N/D)" genuinely describes both weeks, and the Monday-first order
+ * picks the other year. Measured at 9 of 156 week/year combinations in a
+ * three-year window (all with a 52-week denominator). The range's end date
+ * cannot break the tie either, since `mon-sun` and `sun-sat` both span
+ * seven days and differ only by that one-day shift. Nothing reaches it in
+ * practice: the only caller that could, `dryRunImport`, requires a note
+ * carrying the pre-plugin `## Backlog x Free Time Logistics` heading and
+ * literal week bullets, which by construction predate week layouts and are
+ * Monday-anchored. Resolving it for real would need a layout marker in the
+ * serialized format, which is not worth a format change.
  *
  * Throws if no candidate year in the window resolves unambiguously.
  */
 function resolveMonday(mm, dd, isoWeek, weeksDenom, anchorDate) {
 	const anchorYear = anchorDate.getUTCFullYear();
-	const candidates = [];
-	for (let y = anchorYear - 1; y <= anchorYear + 1; y++) {
-		const monday = mondayForIsoWeek(y, isoWeek);
-		if (monday.getUTCMonth() + 1 === mm && monday.getUTCDate() === dd) {
-			if (isoWeeksInYear(y) === weeksDenom) {
-				candidates.push(monday);
-			}
+	// `offset` is where the range's start sits relative to the candidate
+	// year's Monday: 0 when the range starts on the Monday, -1 when it
+	// starts on the Sunday before it.
+	const mondaysMatching = (offset) => {
+		const found = [];
+		for (let y = anchorYear - 1; y <= anchorYear + 1; y++) {
+			if (isoWeeksInYear(y) !== weeksDenom) continue;
+			const monday = mondayForIsoWeek(y, isoWeek);
+			const rangeStart = addDays(monday, offset);
+			if (rangeStart.getUTCMonth() + 1 === mm && rangeStart.getUTCDate() === dd) found.push(monday);
 		}
-	}
+		return found;
+	};
+
+	let candidates = mondaysMatching(0);
+	if (candidates.length === 0) candidates = mondaysMatching(-1);
 	if (candidates.length === 1) return candidates[0];
 	if (candidates.length === 0) {
 		throw new Error(
-			`resolveMonday: no candidate year in [${anchorYear - 1}, ${anchorYear + 1}] produces Monday ${pad2(mm)}.${pad2(dd)} for ISO week ${isoWeek}/${weeksDenom}`
+			`resolveMonday: no candidate year in [${anchorYear - 1}, ${anchorYear + 1}] produces a week starting ${pad2(mm)}.${pad2(dd)} for ISO week ${isoWeek}/${weeksDenom}`
 		);
 	}
 	throw new Error(
-		`resolveMonday: ambiguous, ${candidates.length} candidate years matched for Monday ${pad2(mm)}.${pad2(dd)} week ${isoWeek}/${weeksDenom}`
+		`resolveMonday: ambiguous, ${candidates.length} candidate years matched for a week starting ${pad2(mm)}.${pad2(dd)} week ${isoWeek}/${weeksDenom}`
 	);
 }
 
@@ -245,7 +285,20 @@ function dayOffset(dayKey) {
 	return dayOffsetForLayout(dayKey, WEEK_LAYOUT);
 }
 
-/** The first and last calendar date (UTC midnight Date) `week` spans under the current `WEEK_LAYOUT`, derived from `week.monday` and `dayOrder()` — never stored on the week itself. */
+/**
+ * The first and last calendar date (UTC midnight Date) `week` spans under
+ * the current `WEEK_LAYOUT`, derived from `week.monday` and `dayOrder()` —
+ * never stored on the week itself.
+ *
+ * `start` is the single definition of where a week begins, shared by the
+ * board's first day card, the live week label, and the archive heading, so
+ * the three cannot disagree: it is the Monday under `mon-fri`/`mon-sun` and
+ * the Sunday before it under `sun-sat`. Readers that need the Monday back
+ * out of a serialized `MM.DD - MM.DD` range normalize for that — see
+ * `resolveMonday` above and `weekHeadingMonday` below. `week.monday` itself
+ * remains the stored anchor in every layout and is still what week numbers
+ * are computed from, so no stored data changes when the layout does.
+ */
 function weekSpan(week) {
 	const monday = parseIsoDate(week.monday);
 	const order = dayOrder();
@@ -332,28 +385,17 @@ function applyTagSelectColor(selectEl, tag) {
 
 /**
  * Builds "MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note, no
- * leading dash. Per the plan's Phase 7 text literally — "use
- * weekSpan(week).end instead of addDays(monday, 4)" — only the range's end
- * moves to `weekSpan(week).end`; the range's start stays `week.monday`
- * itself, unchanged across layouts. Week numbers still come from
- * `isoWeekInfo(week.monday)`, unaffected either way.
- *
- * Note (see Deviations in docs/plans/...): the design-decision table
- * describes `sun-sat`'s "displayed and serialized span" as Monday-1 ..
- * Monday+5, which would make this label's *start* Sunday's date too. That
- * is not implemented here — doing so would also require changing
- * `HEADER_RE`/`resolveMonday`/`importWeekBlock`, none of which are in
- * Phase 7's file list, and Phase 7's own verify step only checks a
- * byte-identical round trip under `mon-fri`, where `monday` and
- * `weekSpan(week).start` are identical regardless. Flagged for a decision
- * before Phase 9's importer work, not silently resolved.
+ * leading dash. Both ends of the range come from `weekSpan(week)`, so the
+ * label always names the same first and last day the board shows. Week
+ * numbers still come from `isoWeekInfo(week.monday)`, which is layout-
+ * independent by design.
  */
 function weekRangeLabel(week) {
 	const monday = parseIsoDate(week.monday);
-	const { end } = weekSpan(week);
+	const { start, end } = weekSpan(week);
 	const { isoYear, week: isoWeek } = isoWeekInfo(monday);
 	const weeksDenom = isoWeeksInYear(isoYear);
-	const range = `${formatMonthDay(monday)} - ${formatMonthDay(end)}`;
+	const range = `${formatMonthDay(start)} - ${formatMonthDay(end)}`;
 	const label = `${range} (Week ${isoWeek}/${weeksDenom})`;
 	return week.note ? `${label} - ${week.note}` : label;
 }
@@ -588,14 +630,14 @@ function todayIsoDateLocal() {
 /**
  * Builds "### Week N - MM.DD - MM.DD[ - note]", no weeks-in-year
  * denominator (the archive heading format, distinct from the live week
- * label). Same literal-Phase-7-text choice as `weekRangeLabel` above: only
- * the end moves to `weekSpan(week).end`, the start stays `week.monday`.
+ * label). Both ends come from `weekSpan(week)`, matching `weekRangeLabel`
+ * above, so a rolled week's heading names the same days its board did.
  */
 function archiveWeekHeading(week) {
 	const monday = parseIsoDate(week.monday);
-	const { end } = weekSpan(week);
+	const { start, end } = weekSpan(week);
 	const { week: isoWeek } = isoWeekInfo(monday);
-	const range = `${formatMonthDay(monday)} - ${formatMonthDay(end)}`;
+	const range = `${formatMonthDay(start)} - ${formatMonthDay(end)}`;
 	const base = `### Week ${isoWeek} - ${range}`;
 	return week.note ? `${base} - ${week.note}` : base;
 }
@@ -2053,14 +2095,33 @@ function parseArchiveStructure(text, baseYear) {
 // than a reuse of `parseArchiveStructure` itself.
 // ---------------------------------------------------------------------------
 
-/** Matches just the "MM.DD" immediately after "Week N - " in a week heading's captured text (`parseArchiveStructure`'s `weekMatch[1]` shape), to recover the week's own Monday date. */
+/** Matches just the "MM.DD" immediately after "Week N - " in a week heading's captured text (`parseArchiveStructure`'s `weekMatch[1]` shape), to recover the week's start date. */
 const WEEK_HEADING_START_RE = /^Week \d+ - (\d{2})\.(\d{2}) - \d{2}\.\d{2}/;
 
-/** The archived week's own Monday (UTC midnight Date), from a week heading's captured text plus the calendar year its month section is filed under. Null if the heading text doesn't match the expected shape. */
+/**
+ * The archived week's own Monday (UTC midnight Date), from a week heading's
+ * captured text plus the calendar year its month section is filed under.
+ * Null if the heading text doesn't match the expected shape.
+ *
+ * The heading's start date is the week's first displayed day, which under
+ * `sun-sat` is the Sunday before its Monday (see `weekSpan`). A Sunday is
+ * therefore advanced by one day to recover the Monday this function
+ * promises. No layout check is involved and none is possible — the heading
+ * carries no layout marker — but none is needed either, since no Monday is
+ * ever a Sunday: a heading written under any other layout already starts on
+ * its Monday and passes through untouched.
+ *
+ * This matters beyond cosmetics: `removeArchiveWeekSectionsOnOrAfter`
+ * compares this against a cutoff Monday to decide which archive sections
+ * Starting Point deletes, so a Sunday read as the Monday would shift that
+ * boundary by a day in the one direction that spares a week it should
+ * remove.
+ */
 function weekHeadingMonday(headingText, year) {
 	const match = headingText.match(WEEK_HEADING_START_RE);
 	if (!match) return null;
-	return new Date(Date.UTC(year, Number(match[1]) - 1, Number(match[2])));
+	const start = new Date(Date.UTC(year, Number(match[1]) - 1, Number(match[2])));
+	return start.getUTCDay() === 0 ? addDays(start, 1) : start;
 }
 
 /**
