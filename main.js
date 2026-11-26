@@ -2301,7 +2301,7 @@ class InsertBlocksModal extends Modal {
  * delete".
  */
 class PathChangeModal extends Modal {
-	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone, onCleanup }) {
+	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone, onCancel, onCleanup }) {
 		super(app);
 		this.plugin = plugin;
 		this.settingTab = settingTab;
@@ -2309,7 +2309,14 @@ class PathChangeModal extends Modal {
 		this.oldPath = oldPath;
 		this.newPath = newPath;
 		this.onDone = onDone;
+		this.onCancel = onCancel;
 		this.onCleanup = onCleanup;
+		// Set to true by Move / Create blank note there / Use this note,
+		// right before each calls `this.close()` — never by Cancel, the
+		// built-in "x" button, Esc, or a backdrop click, all of which
+		// close the modal without going through any of our own button
+		// handlers. `onClose` reads this to tell the two cases apart.
+		this.resolved = false;
 	}
 
 	/**
@@ -2342,11 +2349,13 @@ class PathChangeModal extends Modal {
 		cancelBtn.addEventListener('click', () => this.close());
 		const createBtn = actions.createEl('button', { cls: 'work-btn', text: 'Create blank note there' });
 		createBtn.addEventListener('click', () => {
+			this.resolved = true;
 			this.close();
 			this.createBlankAndCommit();
 		});
 		const moveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Move' });
 		moveBtn.addEventListener('click', () => {
+			this.resolved = true;
 			this.close();
 			this.moveAndCommit();
 		});
@@ -2355,16 +2364,17 @@ class PathChangeModal extends Modal {
 	renderOccupied(contentEl) {
 		this.titleEl.setText('Existing content at this location');
 		contentEl.createEl('p', {
-			text: `"${this.newPath}" already has its own content. Choosing "Use that note" points this setting at it and leaves it exactly as it is — nothing is deleted or overwritten, and "${this.oldPath}" stays where it is too, just no longer configured here. If "${this.newPath}" turns out to be missing any of its own dashboard blocks, you'll get one more prompt right after this one to add just those.`,
+			text: `"${this.newPath}" already has its own content. Choosing "Use this note" points this setting at it and leaves it exactly as it is — nothing is deleted or overwritten, and "${this.oldPath}" stays where it is too, just no longer configured here. If "${this.newPath}" turns out to be missing any of its own dashboard blocks, you'll get one more prompt right after this one to add just those.`,
 		});
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
 		const useBtn = actions.createEl('button', {
 			cls: 'work-btn work-btn-primary',
-			text: 'Use that note',
+			text: 'Use this note',
 		});
 		useBtn.addEventListener('click', () => {
+			this.resolved = true;
 			this.close();
 			this.useExistingAndCommit();
 		});
@@ -2425,20 +2435,33 @@ class PathChangeModal extends Modal {
 	}
 
 	/**
-	 * Fires on every exit path — Cancel, Esc, a backdrop click, or any of
-	 * the action buttons above, all of which call `this.close()` and let
-	 * Obsidian's own Modal lifecycle invoke this — so `onCleanup` always
-	 * runs exactly once regardless of how the modal closed. This is what
-	 * lets `commitPath` safely clear its `pendingPathCommit` guard: before
-	 * this existed, a stray second commit for the same field (a blur
-	 * firing moments after a suggester selection already in flight, for
-	 * the same unresolved value) could open a second `PathChangeModal` on
-	 * top of the first, and clicking a button only closed the top one —
-	 * the exact "clicked Cancel, the popup did not go away" symptom.
+	 * Fires on every exit path — Cancel, the built-in "x" button, Esc, a
+	 * backdrop click, or any of the action buttons above, all of which
+	 * call `this.close()` and let Obsidian's own Modal lifecycle invoke
+	 * this — so `onCleanup` always runs exactly once regardless of how
+	 * the modal closed. This is what lets `commitPath` safely clear its
+	 * `pendingPathCommit` guard: before this existed, a stray second
+	 * commit for the same field (a blur firing moments after a suggester
+	 * selection already in flight, for the same unresolved value) could
+	 * open a second `PathChangeModal` on top of the first, and clicking a
+	 * button only closed the top one — the exact "clicked Cancel, the
+	 * popup did not go away" symptom.
+	 *
+	 * `onCancel` fires only when `this.resolved` is still false — Cancel,
+	 * "x", Esc, or clicking away, never one of Move / Create blank note
+	 * there / Use this note, each of which sets `resolved` before calling
+	 * `close()`. Dismissing the modal this way never wrote the new path
+	 * into settings in the first place (only `commitPathOnly`, called from
+	 * the three action methods, does that), but the text field itself was
+	 * already showing the typed/chosen new value the whole time this
+	 * modal was deciding what to do with it — `onCancel` snaps that field
+	 * back to the path that is actually still configured, so the field
+	 * never visually "stays on" a route that was never actually committed.
 	 */
 	onClose() {
 		this.contentEl.empty();
 		if (this.onCleanup) this.onCleanup();
+		if (!this.resolved && this.onCancel) this.onCancel();
 	}
 }
 
@@ -2598,6 +2621,13 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			onDone: (finalPath) => {
 				text.setValue(finalPath);
 				this.renderStatus(statusEl, finalPath);
+			},
+			onCancel: () => {
+				// Nothing was ever written into settings, but the field
+				// was showing `value` the whole time the modal was open —
+				// snap it back to what is still actually configured.
+				text.setValue(oldValue);
+				this.renderStatus(statusEl, oldValue);
 			},
 			onCleanup: () => {
 				this.pendingPathCommit.delete(settingsKey);
