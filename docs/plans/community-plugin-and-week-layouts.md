@@ -490,7 +490,7 @@ Three to four phases per session. Each session starts by reading `docs/plans/com
 
 - Session A: Phases 0-2 — scaffold, safety fixes, settings tab *(complete)*
 - Session B: Phases 3-4 — auto-populate an empty note, path changes *(complete — all owner-confirmed live in `JP-Plugin-Dev-Vault`, including every bug found in retest: see the Deviations section for the fence-completeness readiness gate and path-status warning that followed from retest item 16)*
-- Session C: Phases 5-6 — backups, Starting Point
+- Session C: Phases 5-6 — backups, Starting Point *(code committed — `feat: add settings backup and restore` and `feat: add starting point setup and derive the archive year`; `node --check main.js` passes and every pure/core-logic piece — `writeBackup`/`listBackups`/`pruneBackups`/`restoreBackup`, `removeArchiveWeekSectionsOnOrAfter`, `mondayOfDate`/`weekHeadingMonday`, `isFreshInstall`, `rollWeekStep` reuse by both Roll Week and the fast-forward loop, and the startDate gate — was exercised against the real plugin code through a fake-adapter/fake-vault harness outside Obsidian, not live. **Not yet owner-confirmed live in `JP-Plugin-Dev-Vault`:** either phase's own "Verify (owner, in the test vault)" steps — Back up now producing a visible file, a real restore round-trip, the Starting Point button and its date picker rendering, the two-confirm past-date flow, and the future-date fast-forward — have not been run inside Obsidian itself.)*
 - Session D: Phases 7-9 — week layout data layer, board layouts, legacy import
 - Session E: Phases 10-11 — docs and release, work vault cutover
 - Session F: Phases 12-13 — art vault install, closeout
