@@ -593,6 +593,47 @@ function missingFences(noteText, fenceIds) {
 }
 
 /**
+ * The general form of `ARCHIVE_FENCE_RE`, usable for any fence id, not
+ * just `work-archive`. Only `appendMissingFences` needs this: it has to
+ * find where an *existing* fence starts so a newly-appended dashboard
+ * section can be inserted before it when the archive-last ordering rule
+ * requires that (see `appendMissingFences`'s own doc comment). Kept
+ * separate from `ARCHIVE_FENCE_RE` rather than replacing it, since that
+ * constant is already referenced elsewhere for the work-archive case
+ * specifically and this generalization is Phase 3 append-only.
+ */
+function fenceRegex(fenceId) {
+	return new RegExp('```' + fenceId + '\\r?\\n[\\s\\S]*?```');
+}
+
+/** Index where an existing ` ```<fenceId> ` fence begins in `noteText`, or null if it has none. */
+function fenceStart(noteText, fenceId) {
+	const match = noteText.match(fenceRegex(fenceId));
+	return match ? match.index : null;
+}
+
+/**
+ * Index where the archive *section* begins — the heading line directly
+ * above the `work-archive` fence, not just the fence marker itself. The
+ * heading's level differs between a dedicated archive note (`#`) and a
+ * shared note (`##`), per `archiveFenceSection`, so both are matched.
+ * Inserting before just the fence (via `fenceStart`) would wedge new
+ * content between the archive heading and its own fence instead of
+ * before the heading, which is the bug `appendMissingFences` hit in
+ * Scenario 2 of the Phase 3/4 deviation below. Falls back to the fence's
+ * own start when no matching heading line sits immediately above it
+ * (e.g. the heading was deleted by hand but the fence stayed), so there
+ * is always a defined insertion point.
+ */
+function archiveSectionStart(noteText) {
+	const match = noteText.match(/(?:^|\n)#{1,2} Todo Archive History\n\n```work-archive\r?\n[\s\S]*?```/);
+	if (match) {
+		return match.index + (match[0].startsWith('\n') ? 1 : 0);
+	}
+	return fenceStart(noteText, 'work-archive');
+}
+
+/**
  * Inserts `week`'s archive entry into `noteText`, newest-first within its
  * month. Returns { text, rollover }. `rollover` is true when the week's
  * Monday falls after ARCHIVE_NOTE_YEAR, in which case the entry is filed
@@ -2260,7 +2301,7 @@ class InsertBlocksModal extends Modal {
  * delete".
  */
 class PathChangeModal extends Modal {
-	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone }) {
+	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone, onCleanup }) {
 		super(app);
 		this.plugin = plugin;
 		this.settingTab = settingTab;
@@ -2268,8 +2309,19 @@ class PathChangeModal extends Modal {
 		this.oldPath = oldPath;
 		this.newPath = newPath;
 		this.onDone = onDone;
+		this.onCleanup = onCleanup;
 	}
 
+	/**
+	 * By the time this modal is constructed, `commitPath` has already
+	 * ruled out the one case that does not belong here at all: a target
+	 * that exists but is genuinely empty. That case commits directly with
+	 * no prompt, the same as pointing at any other empty note (see Phase
+	 * 3's "an empty note gets filled in... no prompt" rule) — "a note
+	 * already exists there" is not itself a reason to ask, an existing
+	 * note with real content to protect is. So a target file found here
+	 * is guaranteed to have real content.
+	 */
 	onOpen() {
 		const { contentEl } = this;
 		const targetFile = resolveMarkdownFile(this.app.vault, this.newPath);
@@ -2301,16 +2353,16 @@ class PathChangeModal extends Modal {
 	}
 
 	renderOccupied(contentEl) {
-		this.titleEl.setText('A note already exists there');
+		this.titleEl.setText('Existing content at this location');
 		contentEl.createEl('p', {
-			text: `"${this.newPath}" already has a note. Nothing is ever deleted — use that note instead, or cancel and keep "${this.oldPath}" configured.`,
+			text: `"${this.newPath}" already has its own content. Choosing "Use that note" points this setting at it and leaves it exactly as it is — nothing is deleted or overwritten, and "${this.oldPath}" stays where it is too, just no longer configured here. If "${this.newPath}" turns out to be missing any of its own dashboard blocks, you'll get one more prompt right after this one to add just those.`,
 		});
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
 		const useBtn = actions.createEl('button', {
 			cls: 'work-btn work-btn-primary',
-			text: 'Use that note, leave mine alone',
+			text: 'Use that note',
 		});
 		useBtn.addEventListener('click', () => {
 			this.close();
@@ -2372,8 +2424,21 @@ class PathChangeModal extends Modal {
 		await this.plugin.refreshAllMarkdownViews();
 	}
 
+	/**
+	 * Fires on every exit path — Cancel, Esc, a backdrop click, or any of
+	 * the action buttons above, all of which call `this.close()` and let
+	 * Obsidian's own Modal lifecycle invoke this — so `onCleanup` always
+	 * runs exactly once regardless of how the modal closed. This is what
+	 * lets `commitPath` safely clear its `pendingPathCommit` guard: before
+	 * this existed, a stray second commit for the same field (a blur
+	 * firing moments after a suggester selection already in flight, for
+	 * the same unresolved value) could open a second `PathChangeModal` on
+	 * top of the first, and clicking a button only closed the top one —
+	 * the exact "clicked Cancel, the popup did not go away" symptom.
+	 */
 	onClose() {
 		this.contentEl.empty();
+		if (this.onCleanup) this.onCleanup();
 	}
 }
 
@@ -2381,6 +2446,10 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	constructor(app, plugin) {
 		super(app, plugin);
 		this.plugin = plugin;
+		// Guards against a second `PathChangeModal` opening for the same
+		// settings key while one is still open and undecided — see
+		// `commitPath`'s doc comment.
+		this.pendingPathCommit = new Set();
 	}
 
 	display() {
@@ -2478,35 +2547,62 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	/**
 	 * The single "this path field was committed" event: fired on blur and
 	 * once on a suggester selection, never on every keystroke (see
-	 * `renderPathSetting`'s doc comment above). A no-op commit (value
-	 * unchanged from what is already saved) does nothing. Otherwise, if a
-	 * note currently exists at the *old* path, Phase 4's `PathChangeModal`
-	 * decides what happens next — move, create blank, or use the note
-	 * already at the target — rather than this method writing straight
-	 * through. If nothing exists at the old path (it was already unset or
-	 * invalid), there is nothing to move, so the new value commits
-	 * directly.
+	 * `renderPathSetting`'s doc comment above).
+	 *
+	 * A no-op commit (value unchanged from what is already saved) does
+	 * nothing. A second commit for the same field while an earlier one is
+	 * still unresolved — a blur firing moments after a suggester
+	 * selection for the same value, before that selection's own async
+	 * work has finished — also does nothing, guarded by
+	 * `pendingPathCommit`; without this guard, two `PathChangeModal`s
+	 * could end up stacked on top of each other, and a button click would
+	 * only close the top one, which looks exactly like the modal not
+	 * closing at all.
+	 *
+	 * If nothing exists at the old path, there is nothing to move, so the
+	 * new value commits directly regardless of what, if anything, is at
+	 * the target. If something exists at the old path *and* the target
+	 * already has a note with real content to protect, `PathChangeModal`
+	 * decides what happens next. A target that does not exist yet, or
+	 * exists but is genuinely empty, never needs that decision: an empty
+	 * target has nothing worth asking about — it commits directly and
+	 * Phase 3's populate fills it in with no prompt, the same as pointing
+	 * at any other empty note.
 	 */
-	commitPath(settingsKey, value, text, statusEl) {
+	async commitPath(settingsKey, value, text, statusEl) {
 		const settings = this.plugin.data.settings;
 		const oldValue = settings[settingsKey] || '';
 		if (value === oldValue) return;
+		if (this.pendingPathCommit.has(settingsKey)) return;
 
 		const oldFile = resolveMarkdownFile(this.app.vault, oldValue);
-		if (oldFile) {
-			new PathChangeModal(this.app, this.plugin, this, {
-				settingsKey,
-				oldPath: oldValue,
-				newPath: value,
-				onDone: (finalPath) => {
-					text.setValue(finalPath);
-					this.renderStatus(statusEl, finalPath);
-				},
-			}).open();
+		if (!oldFile) {
+			await this.applyPathCommit(settingsKey, value, statusEl);
 			return;
 		}
 
-		this.applyPathCommit(settingsKey, value, statusEl);
+		const targetFile = resolveMarkdownFile(this.app.vault, value);
+		if (targetFile) {
+			const targetText = await this.app.vault.read(targetFile);
+			if (targetText.trim() === '') {
+				await this.applyPathCommit(settingsKey, value, statusEl);
+				return;
+			}
+		}
+
+		this.pendingPathCommit.add(settingsKey);
+		new PathChangeModal(this.app, this.plugin, this, {
+			settingsKey,
+			oldPath: oldValue,
+			newPath: value,
+			onDone: (finalPath) => {
+				text.setValue(finalPath);
+				this.renderStatus(statusEl, finalPath);
+			},
+			onCleanup: () => {
+				this.pendingPathCommit.delete(settingsKey);
+			},
+		}).open();
 	}
 
 	/**
@@ -3213,8 +3309,21 @@ module.exports = class WorkDashboard extends Plugin {
 	 * Re-checks which of `fenceIds` are still missing against the text
 	 * `vault.process` hands in, and appends only those — so a second
 	 * click (or a commit racing a suggester click) can never append a
-	 * duplicate fence. Existing content is never touched; the appended
-	 * section is separated from it by exactly one blank line.
+	 * duplicate fence. Existing content is never touched.
+	 *
+	 * Where the new section lands depends on whether the note already
+	 * has a `work-archive` fence. The archive fence must always end up
+	 * *last* among a shared note's fences (`insertArchiveEntry` anchors
+	 * on it, per the Phase 1/2 deviation above) — correct automatically
+	 * when the archive fence is itself one of the fences being added
+	 * (nothing exists after it yet, so appending at the end is appending
+	 * after everything), but wrong when the archive fence was set up
+	 * *first* and dashboard fences are being added second: appending
+	 * those at the end of the note would land them after the archive
+	 * fence, not before it. In that case the new section is inserted
+	 * right before the existing archive *section* (its heading and
+	 * fence together, via `archiveSectionStart`) instead of at the
+	 * note's end.
 	 */
 	async appendMissingFences(file, fenceIds, isShared) {
 		if (this.populatingPaths.has(file.path)) return;
@@ -3226,6 +3335,17 @@ module.exports = class WorkDashboard extends Plugin {
 				if (stillMissing.length === 0) return currentText;
 				appendedAny = true;
 				const block = buildNoteScaffold(stillMissing, isShared);
+				const archiveAlreadyPresent = !stillMissing.includes('work-archive') && hasFence(currentText, 'work-archive');
+
+				if (archiveAlreadyPresent) {
+					const insertAt = archiveSectionStart(currentText);
+					const before = currentText.slice(0, insertAt);
+					const after = currentText.slice(insertAt);
+					const leadSep =
+						before.length === 0 ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+					return before + leadSep + block + '\n\n' + after;
+				}
+
 				const sep = currentText.endsWith('\n\n') ? '' : currentText.endsWith('\n') ? '\n' : '\n\n';
 				return currentText + sep + block;
 			});
