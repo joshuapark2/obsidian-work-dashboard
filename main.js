@@ -2578,6 +2578,56 @@ class PathChangeModal extends Modal {
 	}
 }
 
+/**
+ * Phase 5: confirms a restore before it overwrites anything, naming
+ * exactly what gets replaced — every plugin data field in `data.json` and
+ * the full text of both currently-configured notes — against the backup's
+ * own timestamp and label. `plugin.restoreBackup` itself writes a fresh
+ * pre-restore backup first, so declining here costs nothing and accepting
+ * is always itself undoable via another restore.
+ */
+class RestoreBackupModal extends Modal {
+	constructor(app, plugin, settingTab, backupEntry) {
+		super(app);
+		this.plugin = plugin;
+		this.settingTab = settingTab;
+		this.backupEntry = backupEntry;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Restore backup');
+		const { contentEl } = this;
+		const settings = this.plugin.data.settings || {};
+		const dashboardPath = settings.dashboardNotePath || '(not set)';
+		const archivePath = settings.archiveNotePath || '(not set)';
+		contentEl.createEl('p', {
+			text: `This replaces all plugin data (tasks, tags, events, completions, settings) and the full text of "${dashboardPath}" and "${archivePath}" with the state saved ${this.backupEntry.timestamp} ("${this.backupEntry.label}"). A fresh backup of the current state is written first, so this is itself undoable.`,
+		});
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const restoreBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Restore' });
+		restoreBtn.addEventListener('click', () => {
+			this.close();
+			this.runRestore();
+		});
+	}
+
+	async runRestore() {
+		try {
+			await this.plugin.restoreBackup(this.backupEntry.path);
+			new Notice('[work-dashboard] backup restored');
+			if (this.settingTab) this.settingTab.display();
+		} catch (err) {
+			new Notice(`[work-dashboard] restore failed: ${err && err.message ? err.message : err}`);
+		}
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class WorkDashboardSettingTab extends PluginSettingTab {
 	constructor(app, plugin) {
 		super(app, plugin);
@@ -2608,6 +2658,72 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 
 		this.sameNoteWarningEl = containerEl.createDiv();
 		this.renderSameNoteWarning();
+
+		this.renderBackupsSection(containerEl);
+	}
+
+	/**
+	 * Phase 5: a Back up now button plus a Restore control listing
+	 * existing backups newest-first. The restore dropdown's options are
+	 * rebuilt by `refreshBackupList` rather than during `display()`
+	 * itself, since listing backups needs an async adapter read that
+	 * `display()` (not itself async, and also called synchronously from
+	 * several other places in this file) cannot wait on.
+	 */
+	renderBackupsSection(containerEl) {
+		containerEl.createEl('h3', { text: 'Backups' });
+
+		new Setting(containerEl)
+			.setName('Back up now')
+			.setDesc('Saves a snapshot of all plugin data and the full text of both configured notes to backups/, timestamped.')
+			.addButton((btn) => {
+				btn.setButtonText('Back up now').setCta();
+				btn.onClick(async () => {
+					btn.setDisabled(true);
+					try {
+						await this.plugin.writeBackup('manual');
+						new Notice('[work-dashboard] backup saved');
+						await this.refreshBackupList();
+					} catch (err) {
+						new Notice(`[work-dashboard] backup failed: ${err && err.message ? err.message : err}`);
+					} finally {
+						btn.setDisabled(false);
+					}
+				});
+			});
+
+		this.restoreSetting = new Setting(containerEl).setName('Restore from backup').setDesc('Loading…');
+		this.restoreDropdown = null;
+		this.backupEntries = [];
+		this.refreshBackupList();
+	}
+
+	/** Re-reads `backups/` and rebuilds the restore dropdown + button, newest backup first. Called once from `renderBackupsSection` and again after every new backup so a just-written one shows up immediately. */
+	async refreshBackupList() {
+		if (!this.restoreSetting) return;
+		const entries = await this.plugin.listBackups();
+		this.backupEntries = entries;
+		this.restoreSetting.controlEl.empty();
+		if (entries.length === 0) {
+			this.restoreSetting.setDesc('No backups yet.');
+			return;
+		}
+		this.restoreSetting.setDesc('Pick a backup, newest first, then restore it.');
+		this.restoreSetting.addDropdown((dropdown) => {
+			entries.forEach((entry, i) => {
+				dropdown.addOption(String(i), `${entry.timestamp} — ${entry.label}`);
+			});
+			this.restoreDropdown = dropdown;
+		});
+		this.restoreSetting.addButton((btn) => {
+			btn.setButtonText('Restore');
+			btn.onClick(() => {
+				const idx = Number(this.restoreDropdown.getValue());
+				const entry = this.backupEntries[idx];
+				if (!entry) return;
+				new RestoreBackupModal(this.app, this.plugin, this, entry).open();
+			});
+		});
 	}
 
 	/**
@@ -2993,6 +3109,153 @@ module.exports = class WorkDashboard extends Plugin {
 			this.saveTimer = null;
 		}
 		await this.saveData(this.data);
+	}
+
+	/**
+	 * Vault-relative path to this plugin's own `backups/` folder, via
+	 * `manifest.dir` (the folder Obsidian loaded this plugin from, set
+	 * on every `Plugin` instance) rather than hardcoding
+	 * `.obsidian/plugins/work-dashboard` a second time. Falls back to
+	 * deriving the same path from `manifest.id` — Obsidian's own
+	 * folder-name-equals-plugin-id convention, already load-bearing
+	 * elsewhere in this plugin (Phase 0's "a folder named
+	 * obsidian-work-dashboard would not load") — on the off chance a
+	 * future Obsidian version stops setting `manifest.dir`.
+	 */
+	backupsDir() {
+		const dir = (this.manifest && this.manifest.dir) || `.obsidian/plugins/${this.manifest.id}`;
+		return `${dir}/backups`;
+	}
+
+	/**
+	 * Writes one JSON file to `backups/<ISO-timestamp>-<label>.json`
+	 * containing the full `data.json` object (read from the live
+	 * in-memory `this.data`, not a possibly-stale disk read) plus the
+	 * current full text of both configured notes. Written through
+	 * `vault.adapter`, not `vault.create`, so the file never appears as a
+	 * vault note — matching the plan's "the plugin repo never contains
+	 * vault content" rule and the existing `.gitignore` entry for
+	 * `backups/`. Prunes down to the newest 20 afterward. Returns the
+	 * written file's path.
+	 */
+	async writeBackup(label) {
+		const dir = this.backupsDir();
+		if (!(await this.app.vault.adapter.exists(dir))) {
+			await this.app.vault.adapter.mkdir(dir);
+		}
+
+		const settings = this.data.settings || {};
+		const dashboardFile = resolveMarkdownFile(this.app.vault, settings.dashboardNotePath);
+		const archiveFile = resolveMarkdownFile(this.app.vault, settings.archiveNotePath);
+		const payload = {
+			timestamp: new Date().toISOString(),
+			label,
+			data: this.data,
+			notes: {
+				dashboardNotePath: settings.dashboardNotePath || '',
+				dashboardText: dashboardFile ? await this.app.vault.read(dashboardFile) : null,
+				archiveNotePath: settings.archiveNotePath || '',
+				archiveText: archiveFile ? await this.app.vault.read(archiveFile) : null,
+			},
+		};
+
+		const stampForFilename = payload.timestamp.replace(/[:.]/g, '-');
+		const path = `${dir}/${stampForFilename}-${label}.json`;
+		await this.app.vault.adapter.write(path, JSON.stringify(payload, null, 2));
+		await this.pruneBackups();
+		return path;
+	}
+
+	/**
+	 * Lists every backup in `backups/`, newest first. Reads each file's
+	 * own `timestamp`/`label` out of its JSON payload rather than
+	 * re-deriving them from the filename a second way (the filename's
+	 * ISO timestamp and label both can contain `-`, so splitting the
+	 * filename back apart is genuinely ambiguous; the payload itself is
+	 * not). A file that fails to parse is skipped with a console warning
+	 * instead of breaking the whole list — a backup folder is not
+	 * expected to ever hold anything the plugin itself did not write,
+	 * but a corrupt or hand-edited file should not take the others down
+	 * with it.
+	 */
+	async listBackups() {
+		const dir = this.backupsDir();
+		if (!(await this.app.vault.adapter.exists(dir))) return [];
+		const listing = await this.app.vault.adapter.list(dir);
+		const entries = [];
+		for (const path of listing.files) {
+			if (!path.endsWith('.json')) continue;
+			try {
+				const raw = await this.app.vault.adapter.read(path);
+				const payload = JSON.parse(raw);
+				entries.push({ path, timestamp: payload.timestamp, label: payload.label });
+			} catch (err) {
+				console.warn(`[work-dashboard] skipping unreadable backup "${path}": ${err && err.message ? err.message : err}`);
+			}
+		}
+		entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
+		return entries;
+	}
+
+	/** Keeps the newest 20 backups (per `listBackups`' own newest-first order) and deletes the rest, so the folder cannot grow without bound. */
+	async pruneBackups() {
+		const entries = await this.listBackups();
+		for (const stale of entries.slice(20)) {
+			await this.app.vault.adapter.remove(stale.path);
+		}
+	}
+
+	/**
+	 * Writes a fresh pre-restore backup first (so a restore is always
+	 * itself undoable), then replaces `data.json` and both notes' text
+	 * with the backup's own. Writes the backed-up note text directly and
+	 * does **not** run Phase 3's populate afterward — the restored text
+	 * already carries whatever fences it had when it was backed up, and
+	 * re-running populate against it could append a second copy of them.
+	 *
+	 * Replacing a note's full text can flip fence completeness in either
+	 * direction (restoring a backup taken before a fence existed, or
+	 * restoring a good note over a currently-broken one), and the
+	 * `fenceCompleteness` cache is otherwise only ever written at
+	 * populate and path-commit moments — neither of which this method
+	 * goes through — so a live re-read via `refreshFenceCompleteness` for
+	 * both of the *restored* settings' configured paths is unavoidable
+	 * here, unlike populate, which always knows the answer without one.
+	 */
+	async restoreBackup(path) {
+		await this.writeBackup('pre-restore');
+
+		const raw = await this.app.vault.adapter.read(path);
+		const payload = JSON.parse(raw);
+
+		this.data = payload.data;
+		// Same belt-and-suspenders as `onload`: a backup taken under an
+		// older schema version still needs every settings key and every
+		// array/object field the current version expects.
+		this.data.settings = Object.assign(buildDefaultData().settings, this.data.settings || {});
+		this.data.schemaVersion = SCHEMA_VERSION;
+		if (!Array.isArray(this.data.completions)) this.data.completions = [];
+		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
+		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
+
+		const notes = payload.notes || {};
+		if (notes.dashboardNotePath && notes.dashboardText != null) {
+			const file = resolveMarkdownFile(this.app.vault, notes.dashboardNotePath);
+			if (file) await this.app.vault.process(file, () => notes.dashboardText);
+		}
+		if (notes.archiveNotePath && notes.archiveText != null) {
+			const file = resolveMarkdownFile(this.app.vault, notes.archiveNotePath);
+			if (file) await this.app.vault.process(file, () => notes.archiveText);
+		}
+
+		this.applySettings();
+		await this.flushSave();
+
+		const restoredSettings = this.data.settings || {};
+		for (const restoredPath of [restoredSettings.dashboardNotePath, restoredSettings.archiveNotePath]) {
+			if (restoredPath) await this.refreshFenceCompleteness(restoredPath);
+		}
+		await this.refreshAllMarkdownViews();
 	}
 
 	/**
