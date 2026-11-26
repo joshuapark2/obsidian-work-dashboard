@@ -1210,6 +1210,13 @@
 	color: var(--text-success, var(--text-accent));
 }
 
+/* Same yellow as `.work-dashboard-banner-warning` ("Roll Week is disabled..."):
+   a note that resolves fine but is missing one of its role's required
+   blocks is a warning, not the hard error the other statuses above are. */
+.work-dashboard-path-status-incomplete {
+	color: var(--text-warning, var(--text-muted));
+}
+
 .work-dashboard-suggest-basename {
 	font-weight: var(--font-medium, 500);
 }

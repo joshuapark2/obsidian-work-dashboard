@@ -2475,6 +2475,16 @@ class PathChangeModal extends Modal {
 		this.newPath = createPath;
 		await this.commitPathOnly();
 		await this.plugin.populateConfiguredNote(createPath);
+		// `commitPathOnly` already called `onDone`, which re-renders the
+		// status line via the `statusEl` closure `commitPath` built it
+		// with — but that ran before `populateConfiguredNote` had a
+		// chance to learn whether `createPath` is missing any fences.
+		// Calling it again now that it has is the only way to reach that
+		// closure from here; a brand-new note always finishes this branch
+		// complete, so this is mostly future-proofing, but keeps this
+		// call site consistent with `applyPathCommit`'s equivalent second
+		// render.
+		if (this.onDone) this.onDone(createPath);
 		await this.plugin.refreshAllMarkdownViews();
 		new Notice(`[work-dashboard] created "${createPath}" and filled it in`);
 	}
@@ -2483,6 +2493,14 @@ class PathChangeModal extends Modal {
 	async useExistingAndCommit() {
 		await this.commitPathOnly();
 		await this.plugin.populateConfiguredNote(this.newPath);
+		// Same reasoning as `createBlankAndCommit` above: the first
+		// `onDone` call (inside `commitPathOnly`) rendered the status line
+		// before `populateConfiguredNote` could know whether
+		// `this.newPath` is missing a fence — e.g. the target note
+		// already existed but wasn't fully scaffolded, exactly the case
+		// this branch exists for. Re-run it now that branch 2/3 has set
+		// `fenceCompleteness` for it.
+		if (this.onDone) this.onDone(this.newPath);
 		await this.plugin.refreshAllMarkdownViews();
 	}
 
@@ -2729,10 +2747,29 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 		if (statusEl) this.renderStatus(statusEl, value);
 		this.renderSameNoteWarning();
 		await this.plugin.populateConfiguredNote(value);
+		// `populateConfiguredNote` is what actually learns whether `value`
+		// is missing any of its role's fences (branch 2 sets
+		// `fenceCompleteness` before this await resolves) — re-render so
+		// the status line downgrades to the yellow "incomplete" warning
+		// without waiting for the next keystroke or tab reopen.
+		if (statusEl) this.renderStatus(statusEl, value);
 		await this.plugin.refreshAllMarkdownViews();
 	}
 
-	/** Renders the inline validation line under a path field from `validateNotePath`'s status. */
+	/**
+	 * Renders the inline validation line under a path field from
+	 * `validateNotePath`'s status, with one override: a path that
+	 * validates `ok` but is the plugin's own currently-configured
+	 * dashboard or archive note *and* is missing one of the fences that
+	 * role owns — per the Phase 3/4 deviation on fence completeness —
+	 * downgrades to an `incomplete` status instead, styled the same
+	 * yellow as the "Roll Week is disabled" banner (`renderWeekWidget`)
+	 * so the two warnings read as the same kind of problem. Only ever
+	 * fires for the path actually saved in settings right now:
+	 * `ownedFenceIds(path)` is empty for any path that is merely typed
+	 * but not yet committed, so a draft edit never flashes this warning
+	 * for a note it doesn't yet apply to.
+	 */
 	renderStatus(statusEl, path) {
 		const result = validateNotePath(this.app.vault, path);
 		statusEl.empty();
@@ -2740,16 +2777,23 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			'work-dashboard-path-status-empty',
 			'work-dashboard-path-status-missing',
 			'work-dashboard-path-status-folder',
-			'work-dashboard-path-status-ok'
+			'work-dashboard-path-status-ok',
+			'work-dashboard-path-status-incomplete'
 		);
+		let status = result.status;
+		if (status === 'ok') {
+			const fenceIds = this.plugin.ownedFenceIds(path);
+			if (fenceIds.length > 0 && !this.plugin.isRoleComplete(path)) status = 'incomplete';
+		}
 		const messages = {
 			empty: 'No path set yet.',
 			missing: 'No note exists at that path.',
 			folder: 'That path is a folder, not a note.',
 			ok: `✓ ${result.path}`,
+			incomplete: `⚠ ${result.path} is missing required blocks — run "Insert dashboard blocks" or fix it manually.`,
 		};
-		statusEl.addClass(`work-dashboard-path-status-${result.status}`);
-		statusEl.setText(messages[result.status]);
+		statusEl.addClass(`work-dashboard-path-status-${status}`);
+		statusEl.setText(messages[status]);
 	}
 }
 
