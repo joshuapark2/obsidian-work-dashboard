@@ -1,4 +1,15 @@
-const { Plugin, Notice, Modal, MarkdownRenderer, MarkdownRenderChild, TFile } = require('obsidian');
+const {
+	Plugin,
+	Notice,
+	Modal,
+	MarkdownRenderer,
+	MarkdownRenderChild,
+	TFile,
+	TFolder,
+	PluginSettingTab,
+	Setting,
+	AbstractInputSuggest,
+} = require('obsidian');
 
 /**
  * Work Dashboard
@@ -24,14 +35,21 @@ const { Plugin, Notice, Modal, MarkdownRenderer, MarkdownRenderChild, TFile } = 
  * See PLAN.md in this folder for the full execution plan.
  */
 
-const WORK_LIST_PATH =
+// These three were compile-time constants through 0.2.0. Phase 2 adds a
+// settings tab backed by `data.json`'s `settings` object; `applySettings()`
+// (defined further down, called from `onload` and after every settings
+// write) pushes the configured values onto these same variables so every
+// function below that already reads them keeps working unchanged. They
+// start as `let` with the 0.2.0 defaults so the plugin still has sane
+// fallbacks before `onload` runs `applySettings()` for the first time.
+let WORK_LIST_PATH =
 	'20-29 Jira Tickets and Tracking/20 Logistics/20.02 TODO Work List.md';
-const ARCHIVE_PATH =
+let ARCHIVE_PATH =
 	'20-29 Jira Tickets and Tracking/20 Logistics/20.05 Todo Archive 2026.md';
 // The archive note's own name pins it to 2026; a rolled week whose Monday
 // falls past this year cannot be filed under an existing month heading in
 // this note and instead gets a new "# <year>" section (see insertArchiveEntry).
-const ARCHIVE_NOTE_YEAR = 2026;
+let ARCHIVE_NOTE_YEAR = 2026;
 
 /**
  * Resolves a vault path to a markdown TFile, strictly. A path that matches a
@@ -396,14 +414,14 @@ function blankWeekSkeleton(monday, note) {
 	return { monday: formatIsoDate(monday), note: note || '', days };
 }
 
-// Bumped to 2 by the heatmap work: adds `completions`, `retiredTags`, and
-// `heatmap` to the data shape. `onload` tolerates a v1 file by filling the
-// missing keys (Object.assign over buildDefaultData already does this for
-// any key absent from the loaded file) and then stamping the version
-// forward; there is no separate migration function to maintain.
-const SCHEMA_VERSION = 2;
+// Bumped to 3 by the settings tab: adds the `settings` object below. A v2
+// (or v1) file's `Object.assign(buildDefaultData(), loaded)` merge in
+// `onload` already fills the missing `settings` key from the default, so
+// there is no separate migration function to maintain — same convention
+// the v1-to-v2 bump used for `completions`/`retiredTags`/`heatmap`.
+const SCHEMA_VERSION = 3;
 
-/** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and view settings. */
+/** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
 	const today = new Date();
 	const { isoYear, week } = isoWeekInfo(today);
@@ -420,6 +438,18 @@ function buildDefaultData() {
 		completions: [],
 		retiredTags: [],
 		heatmap: { enabledTagIds: null, colorScheme: 'lime' },
+		// Phase 2: replaces the three compile-time constants above. Empty
+		// strings/null are deliberate — an unset path must read as "not
+		// configured", never silently fall back to the 0.2.0 vault-specific
+		// default path, which would be wrong in every vault but the one
+		// this plugin originally shipped in.
+		settings: {
+			dashboardNotePath: '',
+			archiveNotePath: '',
+			archiveBaseYear: null,
+			weekLayout: 'mon-fri',
+			startDate: null,
+		},
 		// `idsDeduped` is deliberately absent here. It guards the one-time
 		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
 		// loaded) only takes a default when `loaded` lacks the key — an
@@ -2015,6 +2045,162 @@ class HeatmapTagMenuModal extends Modal {
 }
 
 // ---------------------------------------------------------------------------
+// settings tab (Phase 2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Suggests vault markdown files for a note-path text field: matches the
+ * typed text anywhere in the path, exact-prefix matches ranked first,
+ * basename shown over path — the same convention Obsidian's own
+ * Attachment-folder suggester uses. Only constructed when `AbstractInputSuggest`
+ * exists in the installed Obsidian build; `WorkDashboardSettingTab` falls
+ * back to a plain text field otherwise (see Phase 2's stop condition).
+ */
+class NotePathSuggest extends AbstractInputSuggest {
+	constructor(app, inputEl, onChoose) {
+		super(app, inputEl);
+		this.onChoose = onChoose;
+	}
+
+	getSuggestions(query) {
+		const q = (query || '').toLowerCase();
+		const files = this.app.vault.getMarkdownFiles();
+		const matches = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
+		matches.sort((a, b) => {
+			const aPath = a.path.toLowerCase();
+			const bPath = b.path.toLowerCase();
+			const aPrefix = aPath.startsWith(q) ? 0 : 1;
+			const bPrefix = bPath.startsWith(q) ? 0 : 1;
+			if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+			return a.basename.localeCompare(b.basename);
+		});
+		return matches.slice(0, 50);
+	}
+
+	renderSuggestion(file, el) {
+		el.createDiv({ cls: 'work-dashboard-suggest-basename', text: file.basename });
+		el.createDiv({ cls: 'work-dashboard-suggest-path', text: file.path });
+	}
+
+	selectSuggestion(file) {
+		this.setValue(file.path);
+		this.close();
+		this.onChoose(file.path);
+	}
+}
+
+/**
+ * Validates a settings path field against the live vault and returns a
+ * status the caller renders as an inline message: 'empty' (nothing typed
+ * yet), 'missing' (no vault entry at that path), 'folder' (the path
+ * resolves to a folder, not a note), or 'ok' (resolves to a markdown file).
+ * Shared by both path fields and re-run on every keystroke and on tab open.
+ */
+function validateNotePath(vault, path) {
+	if (!path) return { status: 'empty' };
+	const entry = vault.getAbstractFileByPath(path);
+	if (!entry) return { status: 'missing' };
+	if (entry instanceof TFolder) return { status: 'folder' };
+	if (entry instanceof TFile && path.endsWith('.md')) return { status: 'ok', path: entry.path };
+	return { status: 'missing' };
+}
+
+class WorkDashboardSettingTab extends PluginSettingTab {
+	constructor(app, plugin) {
+		super(app, plugin);
+		this.plugin = plugin;
+	}
+
+	display() {
+		const { containerEl } = this;
+		containerEl.empty();
+
+		this.renderPathSetting(containerEl, {
+			name: 'Dashboard note',
+			desc: 'The note that renders your calendar, week boards, and heatmap.',
+			settingsKey: 'dashboardNotePath',
+		});
+
+		this.renderPathSetting(containerEl, {
+			name: 'Archive note',
+			desc: 'The note that finished weeks get written into when you Roll Week.',
+			settingsKey: 'archiveNotePath',
+		});
+	}
+
+	/**
+	 * Builds one path field: the text input (with a `NotePathSuggest`
+	 * dropdown when available), and a status line directly under it that
+	 * re-validates on every keystroke and once immediately on tab open.
+	 * Saving, `applySettings()`, and a full tab re-render all happen on
+	 * every edit so later phases (fence empty states, the Roll Week
+	 * banner) never need their own reload.
+	 */
+	renderPathSetting(containerEl, { name, desc, settingsKey }) {
+		const settings = this.plugin.data.settings;
+		let statusEl;
+
+		const setting = new Setting(containerEl)
+			.setName(name)
+			.setDesc(desc)
+			.addText((text) => {
+				text.setPlaceholder('path/to/note.md');
+				text.setValue(settings[settingsKey] || '');
+
+				const commit = async (value) => {
+					settings[settingsKey] = value;
+					this.plugin.applySettings();
+					await this.plugin.flushSave();
+					this.renderStatus(statusEl, value);
+					await this.plugin.refreshAllMarkdownViews();
+				};
+
+				text.onChange((value) => {
+					// Validation re-evaluates on every keystroke; the save
+					// and applySettings() only need to run once the field
+					// is committed (blur), which Setting's onChange does
+					// not distinguish, so this handler does both every
+					// time — writes to the same note.
+					this.renderStatus(statusEl, value);
+					commit(value);
+				});
+
+				if (typeof AbstractInputSuggest === 'function') {
+					new NotePathSuggest(this.app, text.inputEl, (chosenPath) => {
+						text.setValue(chosenPath);
+						this.renderStatus(statusEl, chosenPath);
+						commit(chosenPath);
+					});
+				}
+			});
+
+		statusEl = setting.controlEl.createDiv({ cls: 'work-dashboard-path-status' });
+		this.renderStatus(statusEl, settings[settingsKey] || '');
+		return setting;
+	}
+
+	/** Renders the inline validation line under a path field from `validateNotePath`'s status. */
+	renderStatus(statusEl, path) {
+		const result = validateNotePath(this.app.vault, path);
+		statusEl.empty();
+		statusEl.removeClass(
+			'work-dashboard-path-status-empty',
+			'work-dashboard-path-status-missing',
+			'work-dashboard-path-status-folder',
+			'work-dashboard-path-status-ok'
+		);
+		const messages = {
+			empty: 'No path set yet.',
+			missing: 'No note exists at that path.',
+			folder: 'That path is a folder, not a note.',
+			ok: `✓ ${result.path}`,
+		};
+		statusEl.addClass(`work-dashboard-path-status-${result.status}`);
+		statusEl.setText(messages[result.status]);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // plugin
 // ---------------------------------------------------------------------------
 
@@ -2028,12 +2214,18 @@ module.exports = class WorkDashboard extends Plugin {
 		if (!Array.isArray(this.data.completions)) this.data.completions = [];
 		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
 		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
+		if (!this.data.settings) {
+			this.data.settings = buildDefaultData().settings;
+		}
 		this.data.schemaVersion = SCHEMA_VERSION;
 		this.saveTimer = null;
 		// Blocks a second Roll Week (or Undo) from starting while one is
 		// still in flight; cleared in a `finally` in both methods. See
 		// Phase 1 of docs/plans/community-plugin-and-week-layouts.md.
 		this.rollInProgress = false;
+		this.archiveCache = null;
+		this.applySettings();
+		this.addSettingTab(new WorkDashboardSettingTab(this.app, this));
 		// Phase 5: every live-rendered work-heatmap block registers itself
 		// here so a checkbox toggle can reach across and update it; see
 		// `renderHeatmapWidget` and `notifyCompletionChange`.
@@ -2321,13 +2513,36 @@ module.exports = class WorkDashboard extends Plugin {
 		this.scheduleSave();
 	}
 
+	/**
+	 * Renders the Phase 2 empty state in place of a fence's real widget,
+	 * when the note path the fence depends on is unset or invalid. Every
+	 * gated fence (`work-calendar`, `work-week`, `work-week-next`,
+	 * `work-heatmap` on the dashboard note; `work-archive` on the archive
+	 * note) shares this exact message and class so the first-run
+	 * experience is identical across all five.
+	 */
+	renderSettingsPrompt(el) {
+		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
+		container.setText('[work-dashboard] Open Settings → Work Dashboard and set your dashboard and archive note paths');
+		return container;
+	}
+
 	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, left to right), label, and board. */
 	renderWeekWidget(el, ctx) {
+		if (!this.dashboardFileReady()) {
+			this.renderSettingsPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget' });
 
 		const toolbar = container.createDiv({ cls: 'work-week-toolbar' });
 
 		const rollBtn = toolbar.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Roll Week' });
+		const archiveReady = this.archiveFileReady();
+		if (!archiveReady) {
+			rollBtn.disabled = true;
+			rollBtn.addClass('is-disabled');
+		}
 		rollBtn.addEventListener('click', () => this.rollWeek());
 
 		const undoBtn = toolbar.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Undo Last Roll' });
@@ -2340,6 +2555,11 @@ module.exports = class WorkDashboard extends Plugin {
 		const taskMenuBtn = toolbar.createEl('button', { cls: 'work-btn', text: 'Task Menu' });
 		taskMenuBtn.addEventListener('click', () => this.openTaskMenu());
 
+		if (!archiveReady) {
+			const banner = container.createDiv({ cls: 'work-dashboard-banner work-dashboard-banner-warning' });
+			banner.setText('[work-dashboard] Roll Week is disabled: set a valid archive note path in Settings → Work Dashboard.');
+		}
+
 		const label = container.createDiv({ cls: 'work-week-label' });
 		label.setText(weekRangeLabel(this.data.thisWeek));
 
@@ -2348,6 +2568,10 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/** Renders the Next Week widget: board only, no toolbar. */
 	renderNextWeekWidget(el, ctx) {
+		if (!this.dashboardFileReady()) {
+			this.renderSettingsPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget work-week-widget-next' });
 		renderWeekBoard(container, this.data.nextWeek, this, ctx);
 	}
@@ -2358,6 +2582,10 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/** Entry point for the work-calendar fence: owns a view-only { year, month } closure and re-renders just this widget's container on navigation, event save, or delete. */
 	renderCalendarWidget(el) {
+		if (!this.dashboardFileReady()) {
+			this.renderSettingsPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-calendar-widget' });
 		const today = new Date();
 		const state = { year: today.getFullYear(), month: today.getMonth() };
@@ -2496,8 +2724,50 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 	}
 
+	/**
+	 * Forces every open markdown view to fully rebuild, the same
+	 * `setViewState` round-trip `refreshWorkListViews` uses, but
+	 * unfiltered by path. Every fence's own gate — `dashboardFileReady()`
+	 * or `archiveFileReady()` — is re-evaluated only when Obsidian
+	 * actually re-invokes the code-block processor, which a plain settings
+	 * write does not trigger on its own. Called after every settings path
+	 * commit so a currently-open dashboard or archive note updates to or
+	 * from the empty state live, with no app reload and no need to switch
+	 * away from the note and back (see Phase 2's "render without a
+	 * reload" verification). `refreshWorkListViews` stays scoped to
+	 * `WORK_LIST_PATH` for its own narrower Task Menu use; this is
+	 * deliberately broader because a path edit can affect a leaf showing
+	 * either the old or the new path, or a leaf with no file match at all
+	 * if the edit just made a fence valid for the first time.
+	 */
+	async refreshAllMarkdownViews() {
+		const leaves = this.app.workspace.getLeavesOfType('markdown');
+		for (const leaf of leaves) {
+			const state = leaf.getViewState();
+			await leaf.setViewState({ type: 'empty' });
+			await leaf.setViewState(state);
+		}
+	}
+
 	rollWeek() {
 		new RollWeekConfirmModal(this.app, this).open();
+	}
+
+	/**
+	 * Pushes `data.settings`' three path/year fields onto the module-level
+	 * `WORK_LIST_PATH` / `ARCHIVE_PATH` / `ARCHIVE_NOTE_YEAR` variables every
+	 * existing function already reads, and drops `archiveCache` so a
+	 * changed path or year can never serve a stale parse. Called once from
+	 * `onload` after the data merge, and again after every settings write
+	 * (path edits, Starting Point, restore) so a change takes effect with
+	 * no reload.
+	 */
+	applySettings() {
+		const settings = this.data.settings || {};
+		WORK_LIST_PATH = settings.dashboardNotePath || '';
+		ARCHIVE_PATH = settings.archiveNotePath || '';
+		ARCHIVE_NOTE_YEAR = settings.archiveBaseYear || new Date().getFullYear();
+		this.archiveCache = null;
 	}
 
 	/** True only when ARCHIVE_PATH resolves to an actual markdown file. Roll Week and Undo both bail without this. */
@@ -2609,6 +2879,10 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/** Entry point for the work-archive fence: owns a view-only { selectedMonth, selectedWeekHeading } closure and re-renders just this widget's container on navigation. */
 	renderArchiveNavigator(el) {
+		if (!this.archiveFileReady()) {
+			this.renderSettingsPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-archive-widget' });
 		const state = { selectedMonth: null, selectedWeekHeading: null };
 		const rerender = () => this.renderArchiveNavigatorBody(container, state, rerender);
@@ -2854,6 +3128,10 @@ module.exports = class WorkDashboard extends Plugin {
 	 * pointing at a detached container.
 	 */
 	renderHeatmapWidget(el, ctx) {
+		if (!this.dashboardFileReady()) {
+			this.renderSettingsPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-heatmap-widget' });
 		// Phase 8: one reusable tooltip element per widget, a sibling of
 		// `container` rather than a child of it, since `renderHeatmapBody`
@@ -3654,6 +3932,10 @@ module.exports = class WorkDashboard extends Plugin {
 	async handleHeatmapDayClick(dateKey) {
 		if (this.heatmapIsLiveWeekDate(dateKey)) {
 			new Notice('[work-dashboard] this week is not archived yet');
+			return;
+		}
+		if (!this.archiveFileReady()) {
+			new Notice('[work-dashboard] no archive note is configured — set one in Settings → Work Dashboard');
 			return;
 		}
 		const structure = await this.getArchiveStructure();

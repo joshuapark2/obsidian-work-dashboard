@@ -1174,3 +1174,47 @@
 	color: var(--text-muted);
 	padding: 2em 0;
 }
+
+/* Phase 2: settings tab, path validation, and the Roll Week disabled banner */
+
+.work-dashboard-banner {
+	margin-top: 0.5em;
+	padding: 0.5em 0.75em;
+	border-radius: var(--radius-s, 4px);
+	font-size: var(--font-ui-smaller);
+}
+
+.work-dashboard-banner-warning {
+	border: 1px solid var(--background-modifier-border-focus);
+	background: var(--background-modifier-error-rgb, var(--background-secondary));
+	color: var(--text-warning, var(--text-muted));
+}
+
+.work-btn.is-disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.work-dashboard-path-status {
+	margin-top: 0.25em;
+	font-size: var(--font-ui-smaller);
+}
+
+.work-dashboard-path-status-empty,
+.work-dashboard-path-status-missing,
+.work-dashboard-path-status-folder {
+	color: var(--text-error, var(--text-muted));
+}
+
+.work-dashboard-path-status-ok {
+	color: var(--text-success, var(--text-accent));
+}
+
+.work-dashboard-suggest-basename {
+	font-weight: var(--font-medium, 500);
+}
+
+.work-dashboard-suggest-path {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
