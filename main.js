@@ -2252,6 +2252,131 @@ class InsertBlocksModal extends Modal {
 	}
 }
 
+/**
+ * Phase 4: opened from `WorkDashboardSettingTab#commitPath` when a path
+ * field commits to a value different from the one that was there, and a
+ * note still exists at the *old* path. No branch here ever deletes a
+ * note — see PLAN.md Phase 4's design decision "path changes move, never
+ * delete".
+ */
+class PathChangeModal extends Modal {
+	constructor(app, plugin, settingTab, { settingsKey, oldPath, newPath, onDone }) {
+		super(app);
+		this.plugin = plugin;
+		this.settingTab = settingTab;
+		this.settingsKey = settingsKey;
+		this.oldPath = oldPath;
+		this.newPath = newPath;
+		this.onDone = onDone;
+	}
+
+	onOpen() {
+		const { contentEl } = this;
+		const targetFile = resolveMarkdownFile(this.app.vault, this.newPath);
+		if (targetFile) {
+			this.renderOccupied(contentEl);
+		} else {
+			this.renderEmpty(contentEl);
+		}
+	}
+
+	renderEmpty(contentEl) {
+		this.titleEl.setText('Move note?');
+		contentEl.createEl('p', {
+			text: `"${this.oldPath}" is being pointed at "${this.newPath}". Nothing exists there yet.`,
+		});
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const createBtn = actions.createEl('button', { cls: 'work-btn', text: 'Create blank note there' });
+		createBtn.addEventListener('click', () => {
+			this.close();
+			this.createBlankAndCommit();
+		});
+		const moveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Move' });
+		moveBtn.addEventListener('click', () => {
+			this.close();
+			this.moveAndCommit();
+		});
+	}
+
+	renderOccupied(contentEl) {
+		this.titleEl.setText('A note already exists there');
+		contentEl.createEl('p', {
+			text: `"${this.newPath}" already has a note. Nothing is ever deleted — use that note instead, or cancel and keep "${this.oldPath}" configured.`,
+		});
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const useBtn = actions.createEl('button', {
+			cls: 'work-btn work-btn-primary',
+			text: 'Use that note, leave mine alone',
+		});
+		useBtn.addEventListener('click', () => {
+			this.close();
+			this.useExistingAndCommit();
+		});
+	}
+
+	/**
+	 * Writes the new path into settings and re-applies, before the move
+	 * itself runs — not after. `fileManager.renameFile` below also fires
+	 * `vault.on('rename')`, and committing the new path first means the
+	 * plugin's own rename handler no longer finds `oldPath` in settings by
+	 * the time that event arrives, so the two listeners never race to set
+	 * the same key twice.
+	 */
+	async commitPathOnly() {
+		const settings = this.plugin.data.settings;
+		settings[this.settingsKey] = this.newPath;
+		this.plugin.applySettings();
+		await this.plugin.flushSave();
+		this.settingTab.renderSameNoteWarning();
+		if (this.onDone) this.onDone(this.newPath);
+	}
+
+	/** Move branch: carries the populated note with it via `fileManager.renameFile`, which also repairs backlinks. Must not call Phase 3's populate — the moved note already carries its own content. */
+	async moveAndCommit() {
+		const file = resolveMarkdownFile(this.app.vault, this.oldPath);
+		if (!file) {
+			new Notice(`[work-dashboard] "${this.oldPath}" no longer exists; nothing to move`);
+			return;
+		}
+		await this.commitPathOnly();
+		const parentPath = this.newPath.split('/').slice(0, -1).join('/');
+		if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
+			await this.app.vault.createFolder(parentPath);
+		}
+		await this.app.fileManager.renameFile(file, this.newPath);
+		await this.plugin.refreshAllMarkdownViews();
+		new Notice(`[work-dashboard] moved "${this.oldPath}" to "${this.newPath}"`);
+	}
+
+	/** Create-blank branch: creates an empty note at the target, then does call Phase 3's populate, so the new note is usable immediately rather than blank — unlike Move, which never populates. */
+	async createBlankAndCommit() {
+		const parentPath = this.newPath.split('/').slice(0, -1).join('/');
+		if (parentPath && !this.app.vault.getAbstractFileByPath(parentPath)) {
+			await this.app.vault.createFolder(parentPath);
+		}
+		await this.app.vault.create(this.newPath, '');
+		await this.commitPathOnly();
+		await this.plugin.populateConfiguredNote(this.newPath);
+		await this.plugin.refreshAllMarkdownViews();
+		new Notice(`[work-dashboard] created "${this.newPath}" and filled it in`);
+	}
+
+	/** Occupied branch: repoints settings at the already-existing target note. Phase 3's three branches then apply to it like any newly configured path — a no-op if it is already fully populated. */
+	async useExistingAndCommit() {
+		await this.commitPathOnly();
+		await this.plugin.populateConfiguredNote(this.newPath);
+		await this.plugin.refreshAllMarkdownViews();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class WorkDashboardSettingTab extends PluginSettingTab {
 	constructor(app, plugin) {
 		super(app, plugin);
@@ -2306,9 +2431,16 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 	 * Builds one path field: the text input (with a `NotePathSuggest`
 	 * dropdown when available), and a status line directly under it that
 	 * re-validates on every keystroke and once immediately on tab open.
-	 * Saving, `applySettings()`, Phase 3's populate, and a full tab
-	 * re-render all happen on every edit so later phases (fence empty
-	 * states, the Roll Week banner) never need their own reload.
+	 *
+	 * Validation (`renderStatus`) is cheap and pure, so it re-runs on every
+	 * keystroke via `text.onChange`. Writing — `applySettings()`, the
+	 * save, Phase 3's populate, and Phase 4's move-or-create-or-use-
+	 * existing decision — only happens on a single, deliberate "commit"
+	 * event: the field losing focus, or a `NotePathSuggest` selection.
+	 * Committing on every keystroke (the Phase 2 behavior) would open
+	 * Phase 4's `PathChangeModal` on every character typed into a field
+	 * that already resolved to a real note, which is unusable; blur is the
+	 * natural single commit point a text field already has.
 	 */
 	renderPathSetting(containerEl, { name, desc, settingsKey }) {
 		const settings = this.plugin.data.settings;
@@ -2321,38 +2453,19 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 				text.setPlaceholder('path/to/note.md');
 				text.setValue(settings[settingsKey] || '');
 
-				const commit = async (value) => {
-					settings[settingsKey] = value;
-					this.plugin.applySettings();
-					await this.plugin.flushSave();
-					this.renderStatus(statusEl, value);
-					this.renderSameNoteWarning();
-					// Phase 3: fills an empty note in automatically, or
-					// offers InsertBlocksModal for a non-empty note
-					// missing one or more of its fences. Its own
-					// write-safety (vault.process re-check, the
-					// populatingPaths guard) is what makes it safe to
-					// call from here even though `commit` fires on every
-					// keystroke, not just on blur.
-					await this.plugin.populateConfiguredNote(value);
-					await this.plugin.refreshAllMarkdownViews();
-				};
-
 				text.onChange((value) => {
-					// Validation re-evaluates on every keystroke; the save
-					// and applySettings() only need to run once the field
-					// is committed (blur), which Setting's onChange does
-					// not distinguish, so this handler does both every
-					// time — writes to the same note.
 					this.renderStatus(statusEl, value);
-					commit(value);
+				});
+
+				text.inputEl.addEventListener('blur', () => {
+					this.commitPath(settingsKey, text.getValue(), text, statusEl);
 				});
 
 				if (typeof AbstractInputSuggest === 'function') {
 					new NotePathSuggest(this.app, text.inputEl, (chosenPath) => {
 						text.setValue(chosenPath);
 						this.renderStatus(statusEl, chosenPath);
-						commit(chosenPath);
+						this.commitPath(settingsKey, chosenPath, text, statusEl);
 					});
 				}
 			});
@@ -2360,6 +2473,57 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 		statusEl = setting.controlEl.createDiv({ cls: 'work-dashboard-path-status' });
 		this.renderStatus(statusEl, settings[settingsKey] || '');
 		return setting;
+	}
+
+	/**
+	 * The single "this path field was committed" event: fired on blur and
+	 * once on a suggester selection, never on every keystroke (see
+	 * `renderPathSetting`'s doc comment above). A no-op commit (value
+	 * unchanged from what is already saved) does nothing. Otherwise, if a
+	 * note currently exists at the *old* path, Phase 4's `PathChangeModal`
+	 * decides what happens next — move, create blank, or use the note
+	 * already at the target — rather than this method writing straight
+	 * through. If nothing exists at the old path (it was already unset or
+	 * invalid), there is nothing to move, so the new value commits
+	 * directly.
+	 */
+	commitPath(settingsKey, value, text, statusEl) {
+		const settings = this.plugin.data.settings;
+		const oldValue = settings[settingsKey] || '';
+		if (value === oldValue) return;
+
+		const oldFile = resolveMarkdownFile(this.app.vault, oldValue);
+		if (oldFile) {
+			new PathChangeModal(this.app, this.plugin, this, {
+				settingsKey,
+				oldPath: oldValue,
+				newPath: value,
+				onDone: (finalPath) => {
+					text.setValue(finalPath);
+					this.renderStatus(statusEl, finalPath);
+				},
+			}).open();
+			return;
+		}
+
+		this.applyPathCommit(settingsKey, value, statusEl);
+	}
+
+	/**
+	 * Writes `value` straight into `settings[settingsKey]`, re-applies,
+	 * runs Phase 3's three-branch populate logic, and refreshes every open
+	 * view. The direct-commit path used when there is no existing note at
+	 * the old path to move.
+	 */
+	async applyPathCommit(settingsKey, value, statusEl) {
+		const settings = this.plugin.data.settings;
+		settings[settingsKey] = value;
+		this.plugin.applySettings();
+		await this.plugin.flushSave();
+		if (statusEl) this.renderStatus(statusEl, value);
+		this.renderSameNoteWarning();
+		await this.plugin.populateConfiguredNote(value);
+		await this.plugin.refreshAllMarkdownViews();
 	}
 
 	/** Renders the inline validation line under a path field from `validateNotePath`'s status. */
@@ -2409,11 +2573,14 @@ module.exports = class WorkDashboard extends Plugin {
 		this.archiveCache = null;
 		// Phase 3: in-flight guard for `populateEmptyNote`/`appendMissingFences`
 		// — refuses a second concurrent populate for a path already being
-		// written to, since a settings path commit can fire again (a rapid
-		// keystroke, a suggester click) before an earlier write settles.
+		// written to, since `commitPath` can fire again (a rapid blur, a
+		// suggester click) before an earlier write for the same path settles.
 		this.populatingPaths = new Set();
 		this.applySettings();
-		this.addSettingTab(new WorkDashboardSettingTab(this.app, this));
+		this.settingTab = new WorkDashboardSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
+		// Phase 4: follows a drag-and-drop rename of either configured note.
+		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.handleVaultRename(file, oldPath)));
 		// Phase 5: every live-rendered work-heatmap block registers itself
 		// here so a checkbox toggle can reach across and update it; see
 		// `renderHeatmapWidget` and `notifyCompletionChange`.
@@ -3019,9 +3186,9 @@ module.exports = class WorkDashboard extends Plugin {
 	 * still genuinely empty when `vault.process` hands it the text —
 	 * re-checked here rather than trusting the emptiness this method was
 	 * called with, for the same reason Phase 1 moved `insertArchiveEntry`
-	 * inside `vault.process`: `renderPathSetting`'s commit fires on every
-	 * keystroke, not just on blur, so two calls for the same path can
-	 * overlap. `populatingPaths` additionally refuses a second concurrent
+	 * inside `vault.process`: `commitPath` can fire again (a rapid blur,
+	 * a suggester click) before an earlier write for the same path
+	 * settles. `populatingPaths` additionally refuses a second concurrent
 	 * populate for the same path outright.
 	 */
 	async populateEmptyNote(file, fenceIds) {
@@ -3079,6 +3246,35 @@ module.exports = class WorkDashboard extends Plugin {
 		for (const path of paths) {
 			await this.populateConfiguredNote(path);
 		}
+	}
+
+	/**
+	 * Phase 4: follows a drag-and-drop rename of either configured note.
+	 * Only an exact old-path match on a configured key triggers an
+	 * update, so renaming an unrelated note is a no-op. Never calls
+	 * Phase 3's populate — the renamed note already carries its content.
+	 */
+	async handleVaultRename(file, oldPath) {
+		if (!(file instanceof TFile)) return;
+		const settings = this.data.settings || {};
+		const movedLabels = [];
+		if (settings.dashboardNotePath === oldPath) {
+			settings.dashboardNotePath = file.path;
+			movedLabels.push('Dashboard note');
+		}
+		if (settings.archiveNotePath === oldPath) {
+			settings.archiveNotePath = file.path;
+			movedLabels.push('Archive note');
+		}
+		if (movedLabels.length === 0) return;
+
+		this.applySettings();
+		await this.flushSave();
+		if (this.settingTab) {
+			this.settingTab.display();
+		}
+		await this.refreshAllMarkdownViews();
+		new Notice(`[work-dashboard] ${movedLabels.join(' and ')} moved to "${file.path}"`);
 	}
 
 	/**
