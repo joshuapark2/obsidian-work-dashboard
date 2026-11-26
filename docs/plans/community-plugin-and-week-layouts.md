@@ -88,7 +88,8 @@ Entries are filed in **phase order**, so "what do I need to know before Phase N"
 
 **Phase 4 — the settings tab's path status line read a fence-incomplete note (e.g. `Dashboard_First.md`) as the same plain "✓ path" success state as a fully-scaffolded one.** `renderStatus` only ever called `validateNotePath`, which checks existence/type, never fence content — so the one place in the UI meant to tell the owner "this path is fine" had no way to say "this path resolves, but is missing something" once `fenceCompleteness` (previous entry) existed to actually know that.
 - **Fix:** `renderStatus` now downgrades an otherwise-`ok` status to a new `incomplete` status when `ownedFenceIds(path)` is non-empty (i.e. `path` is the currently-saved dashboard or archive note) and `isRoleComplete(path)` is false, styled in `styles.css` with the same `var(--text-warning, var(--text-muted))` yellow as the existing `.work-dashboard-banner-warning` ("Roll Week is disabled...") banner, so the two warnings read as the same kind of problem rather than two different colors for the same underlying cause. `ownedFenceIds` is keyed off what is actually saved in settings, not the field's live typed value, so a draft edit never flashes this warning for a note it isn't committed to yet. Also fixed the status line's timing: `applyPathCommit`, `useExistingAndCommit`, and `createBlankAndCommit` all rendered the status once *before* `populateConfiguredNote` had run — the only place `fenceCompleteness` actually gets set — so the first render could never see the downgrade; each now re-renders the status line again once `populateConfiguredNote` resolves.
-- **Verified:** `node --check main.js`. **Not yet verified live:** pending the owner's next retest pass.
+- **Verified:** `node --check main.js`.
+- **Owner-confirmed fixed, live in `JP-Plugin-Dev-Vault`:** this bug, against `Dashboard_First.md`.
 
 **Cross-phase — a new Phase 3 was inserted and the old Phases 3-12 became 4-13.** The plan originally went from the settings tab straight to path-change behavior, with fences added by hand throughout.
 
@@ -478,7 +479,7 @@ No visible layout change yet; this phase makes the five-day Monday week stop bei
 Three to four phases per session. Each session starts by reading `docs/plans/community-plugin-and-week-layouts.md` and re-verifying the repo state its first phase depends on, and ends by stating what is complete, what is uncommitted, and what comes next.
 
 - Session A: Phases 0-2 — scaffold, safety fixes, settings tab *(complete)*
-- Session B: Phases 3-4 — auto-populate an empty note, path changes
+- Session B: Phases 3-4 — auto-populate an empty note, path changes *(complete — all owner-confirmed live in `JP-Plugin-Dev-Vault`, including every bug found in retest: see the Deviations section for the fence-completeness readiness gate and path-status warning that followed from retest item 16)*
 - Session C: Phases 5-6 — backups, Starting Point
 - Session D: Phases 7-9 — week layout data layer, board layouts, legacy import
 - Session E: Phases 10-11 — docs and release, work vault cutover
