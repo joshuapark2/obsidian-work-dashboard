@@ -3452,36 +3452,54 @@ module.exports = class WorkDashboard extends Plugin {
 	 * deleted by hand after the fact is not caught until the next
 	 * `onload` or settings path commit, a scope decision made explicitly
 	 * rather than defaulted into, per the Phase 3/4 deviation below.
+	 *
+	 * Returns whether this re-read actually changed the answer every gate
+	 * reads — `isRoleComplete(path)`, not the raw cache entry, since an
+	 * unchecked path and a path checked and found complete both read as
+	 * `true` there and are therefore indistinguishable to a caller. Lets
+	 * `refreshConfiguredFenceCompleteness` skip a view refresh nothing
+	 * would observe.
 	 */
 	async refreshFenceCompleteness(path) {
+		const before = this.isRoleComplete(path);
 		const file = resolveMarkdownFile(this.app.vault, path);
 		const fenceIds = this.ownedFenceIds(path);
 		if (!file || fenceIds.length === 0) {
 			this.fenceCompleteness.delete(path);
-			return;
+			return this.isRoleComplete(path) !== before;
 		}
 		const text = await this.app.vault.read(file);
 		this.fenceCompleteness.set(path, missingFences(text, fenceIds).length === 0);
+		return this.isRoleComplete(path) !== before;
 	}
 
 	/**
 	 * Runs `refreshFenceCompleteness` for both currently-configured paths
-	 * (deduped when they are the same note) and refreshes every open view
-	 * once both resolve. Called once from `onload`, fired without being
-	 * awaited there so plugin load itself is not held up on a vault read
-	 * — the brief window before this resolves still defaults to
-	 * "complete" (see `isRoleComplete`), so the only user-visible effect
-	 * of that window is a short-lived false "ready" for a path that turns
-	 * out to be incomplete, self-corrected by the `refreshAllMarkdownViews`
-	 * call at the end of this method.
+	 * (deduped when they are the same note). Called once from `onload`,
+	 * fired without being awaited there so plugin load itself is not held
+	 * up on a vault read — the brief window before this resolves still
+	 * defaults to "complete" (see `isRoleComplete`), so the only
+	 * user-visible effect of that window is a short-lived false "ready"
+	 * for a path that turns out to be incomplete.
+	 *
+	 * Views are refreshed only when a re-read actually contradicted that
+	 * optimistic default. On the normal startup — both notes complete, so
+	 * the default was already right — nothing is refreshed at all, which
+	 * matters because `refreshAllMarkdownViews` round-trips *every* open
+	 * markdown leaf through `setViewState`, including leaves showing notes
+	 * that have nothing to do with this plugin: it re-runs every code
+	 * block processor and resets each view's scroll and cursor. That is
+	 * the correct price for a path that really did turn out incomplete,
+	 * and pure cost otherwise.
 	 */
 	async refreshConfiguredFenceCompleteness() {
 		const settings = this.data.settings || {};
 		const paths = [...new Set([settings.dashboardNotePath, settings.archiveNotePath].filter(Boolean))];
+		let changed = false;
 		for (const path of paths) {
-			await this.refreshFenceCompleteness(path);
+			if (await this.refreshFenceCompleteness(path)) changed = true;
 		}
-		await this.refreshAllMarkdownViews();
+		if (changed) await this.refreshAllMarkdownViews();
 	}
 
 	/** True when `path` is configured as both the dashboard and the archive note. */
