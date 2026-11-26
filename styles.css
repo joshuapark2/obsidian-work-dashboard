@@ -1,0 +1,1176 @@
+/* Work Dashboard styles. All rules are scoped under .work-dashboard so the
+   plugin never leaks styling into the rest of the vault's rendering. */
+
+.work-dashboard {
+	font-size: var(--font-text-size);
+}
+
+.work-dashboard-placeholder {
+	padding: 0.5em 0.75em;
+	border: 1px dashed var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	color: var(--text-muted);
+	background: var(--background-secondary);
+}
+
+/* Phase 4: week board widget */
+
+.work-week-toolbar {
+	display: flex;
+	gap: 0.5em;
+	margin-bottom: 0.6em;
+	flex-wrap: wrap;
+}
+
+.work-btn {
+	padding: 0.35em 0.9em;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	cursor: pointer;
+	font-size: var(--font-ui-small);
+}
+
+.work-btn:hover {
+	background: var(--interactive-hover);
+}
+
+.work-btn-primary {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: var(--interactive-accent);
+}
+
+.work-btn-primary:hover {
+	background: var(--interactive-accent-hover);
+}
+
+.work-btn-ghost {
+	background: transparent;
+}
+
+.work-week-label {
+	font-weight: 600;
+	margin-bottom: 0.6em;
+	color: var(--text-normal);
+}
+
+.work-week-board {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6em;
+}
+
+.work-week-board-row {
+	display: grid;
+	gap: 0.6em;
+}
+
+.work-week-board-row-top {
+	grid-template-columns: repeat(3, 1fr);
+}
+
+.work-week-board-row-bottom {
+	grid-template-columns: repeat(2, 1fr);
+}
+
+.work-day-card {
+	background: var(--background-secondary);
+	border-left: 4px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	padding: 0.6em 0.75em;
+	min-width: 0;
+}
+
+.work-day-card.is-today {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-day-card-header {
+	font-weight: 600;
+	margin-bottom: 0.4em;
+	color: var(--text-normal);
+}
+
+.work-item-list {
+	list-style: none;
+	margin: 0;
+	padding-left: 0;
+}
+
+.work-item-list .work-item-list {
+	padding-left: 1.1em;
+}
+
+.work-item-row {
+	margin: 0.15em 0;
+}
+
+.work-item-main > .work-item-row-inner::before {
+	content: "•";
+	margin-right: 0.4em;
+	color: var(--text-muted);
+	flex-shrink: 0;
+}
+
+.work-item-row-inner {
+	display: flex;
+	/* Centering (not flex-start + a guessed margin-top) is what keeps the
+	   checkbox level with the text regardless of exact font metrics; it only
+	   centers against the full block on the rare multi-line wrap, which
+	   still reads fine since almost every task line is one line. */
+	align-items: center;
+	gap: 0.35em;
+}
+
+.work-item-checkbox {
+	cursor: pointer;
+	flex-shrink: 0;
+	margin: 0;
+}
+
+.work-item-text {
+	flex: 1;
+	word-break: break-word;
+	min-width: 0;
+}
+
+.work-item-text > p {
+	margin: 0;
+	display: inline;
+}
+
+.work-item-row.is-done > .work-item-row-inner > .work-item-text {
+	text-decoration: line-through;
+	opacity: 0.6;
+}
+
+.work-item-tag-chip {
+	font-size: 0.75em;
+	padding: 0.05em 0.5em;
+	border-radius: 999px;
+	background: var(--background-modifier-border);
+	color: var(--text-on-accent);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+/* Phase 6: Task Menu modal */
+
+.work-tm-modal {
+	width: 90vw;
+	max-width: 900px;
+}
+
+.work-tm-content {
+	max-height: 75vh;
+	overflow-y: auto;
+}
+
+.work-tm-field-row {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	margin-bottom: 0.6em;
+}
+
+.work-tm-field-row label {
+	flex-shrink: 0;
+	min-width: 5em;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.work-tm-text-input,
+.work-tm-select {
+	flex: 1;
+	padding: 0.3em 0.5em;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+}
+
+.work-tm-modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 0.5em;
+	margin-top: 0.8em;
+}
+
+.work-tm-week-section {
+	margin-bottom: 1.2em;
+	padding-bottom: 0.8em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.work-tm-days {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 0.6em;
+}
+
+.work-tm-day {
+	background: var(--background-secondary);
+	border-top: 3px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	padding: 0.5em 0.6em;
+	min-width: 0;
+}
+
+.work-tm-day-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-weight: 600;
+	margin-bottom: 0.4em;
+}
+
+.work-tm-add-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 0.15em 0.5em;
+}
+
+.work-tm-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	min-height: 1.5em;
+}
+
+.work-tm-row {
+	display: flex;
+	align-items: center;
+	gap: 0.3em;
+	margin: 0.2em 0;
+	border-top: 2px solid transparent;
+	border-bottom: 2px solid transparent;
+}
+
+.work-tm-row.is-dragging {
+	opacity: 0.4;
+}
+
+.work-tm-row.work-tm-drop-before {
+	border-top-color: var(--interactive-accent);
+}
+
+.work-tm-row.work-tm-drop-after {
+	border-bottom-color: var(--interactive-accent);
+}
+
+.work-tm-drag-handle {
+	cursor: grab;
+	color: var(--text-faint);
+	flex-shrink: 0;
+	padding: 0 0.1em;
+}
+
+.work-tm-row-text {
+	flex: 2;
+	min-width: 0;
+	font-size: var(--font-ui-small);
+}
+
+.work-tm-tag-select {
+	flex: 1;
+	min-width: 0;
+	font-size: var(--font-ui-smaller);
+}
+
+.work-tm-delete-btn {
+	flex-shrink: 0;
+	padding: 0.1em 0.45em;
+	color: var(--text-muted);
+}
+
+.work-btn.is-disabled,
+.work-btn:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+/* Tag manager, at the top of the Task Menu modal */
+
+.work-tm-tag-manager {
+	margin-bottom: 1.2em;
+	padding-bottom: 0.8em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.work-tm-tag-manager-empty {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	margin: 0;
+}
+
+.work-tm-tag-manager-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4em;
+}
+
+.work-tm-tag-manager-row {
+	display: flex;
+	align-items: center;
+	gap: 0.4em;
+	padding: 0.2em 0.3em 0.2em 0.6em;
+	border-radius: 999px;
+	background: var(--background-secondary);
+}
+
+.work-tm-tag-swatch {
+	width: 0.8em;
+	height: 0.8em;
+	border-radius: 50%;
+	flex-shrink: 0;
+}
+
+.work-tm-tag-manager-name {
+	font-size: var(--font-ui-small);
+}
+
+/* Color presets, in the Create Tag modal */
+
+.work-tm-color-presets {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	margin: 0.3em 0 0.9em;
+}
+
+.work-tm-color-swatch {
+	width: 1.6em;
+	height: 1.6em;
+	border-radius: 50%;
+	border: 2px solid transparent;
+	cursor: pointer;
+	padding: 0;
+}
+
+.work-tm-color-swatch.is-selected {
+	border-color: var(--text-normal);
+}
+
+/* Phase 8: calendar widget and event modal */
+
+.work-calendar-widget {
+	max-width: 760px;
+	margin: 0 auto;
+}
+
+.work-calendar-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 0.6em;
+	gap: 0.6em;
+}
+
+.work-calendar-nav {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	flex: 1;
+	justify-content: center;
+}
+
+.work-calendar-title {
+	font-weight: 600;
+	min-width: 10em;
+	text-align: center;
+	color: var(--text-normal);
+}
+
+.work-calendar-weekdays {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 2px;
+	margin-bottom: 2px;
+}
+
+.work-calendar-weekday {
+	text-align: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	padding: 0.2em 0;
+}
+
+.work-calendar-grid {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	grid-template-rows: repeat(6, 1fr);
+	gap: 2px;
+}
+
+.work-calendar-cell {
+	background: var(--background-secondary);
+	border-radius: var(--radius-s, 4px);
+	min-height: 5.5em;
+	padding: 0.25em;
+	cursor: pointer;
+	display: flex;
+	flex-direction: column;
+	gap: 0.15em;
+	min-width: 0;
+}
+
+.work-calendar-cell:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-calendar-cell.is-other-month {
+	opacity: 0.4;
+}
+
+.work-calendar-cell.is-today {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-calendar-date {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.work-calendar-chips {
+	display: flex;
+	flex-direction: column;
+	gap: 0.15em;
+	min-width: 0;
+}
+
+.work-calendar-chip {
+	font-size: var(--font-ui-smaller);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-radius: var(--radius-s, 4px);
+	padding: 0.05em 0.35em;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	cursor: pointer;
+}
+
+.work-calendar-chip-more {
+	background: var(--background-modifier-border);
+	color: var(--text-normal);
+	text-align: center;
+}
+
+.work-calendar-modal-date {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	margin: 0 0 0.8em;
+}
+
+.work-calendar-desc-input {
+	width: 100%;
+	min-height: 5em;
+	resize: vertical;
+	font-family: inherit;
+}
+
+.work-calendar-day-list {
+	margin-bottom: 0.8em;
+}
+
+.work-calendar-day-list-row {
+	padding: 0.4em 0.5em;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+}
+
+.work-calendar-day-list-row:hover {
+	background: var(--background-modifier-hover);
+}
+
+/* Phase 9: archive navigator */
+
+.work-archive-widget {
+	margin-bottom: 1.2em;
+	padding-bottom: 0.9em;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.work-archive-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 0.6em;
+	gap: 0.6em;
+	flex-wrap: wrap;
+}
+
+.work-archive-header-group {
+	display: flex;
+	align-items: center;
+	gap: 0.5em;
+	flex-shrink: 0;
+}
+
+.work-archive-nav {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	flex: 1;
+	justify-content: center;
+}
+
+.work-archive-title {
+	font-weight: 600;
+	min-width: 8em;
+	text-align: center;
+	color: var(--text-normal);
+}
+
+.work-archive-month-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3em;
+	margin-bottom: 0.7em;
+}
+
+.work-archive-month-chip {
+	font-size: var(--font-ui-smaller);
+	padding: 0.15em 0.6em;
+	border-radius: 999px;
+	background: var(--background-secondary);
+	cursor: pointer;
+	color: var(--text-normal);
+}
+
+.work-archive-month-chip:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-archive-month-chip.is-empty {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.work-archive-month-chip.is-empty:hover {
+	background: var(--background-secondary);
+}
+
+.work-archive-month-chip.is-selected {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.work-archive-week-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.3em;
+}
+
+.work-archive-week-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6em;
+	padding: 0.35em 0.6em;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+	background: var(--background-secondary);
+}
+
+.work-archive-week-row:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-archive-week-row.is-active {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-archive-week-label {
+	font-size: var(--font-ui-small);
+	flex: 1;
+	min-width: 0;
+	color: var(--text-normal);
+}
+
+.work-archive-week-progress {
+	width: 6em;
+	height: 0.4em;
+	background: var(--background-modifier-border);
+	border-radius: 999px;
+	overflow: hidden;
+	flex-shrink: 0;
+}
+
+.work-archive-week-progress-bar {
+	height: 100%;
+	background: var(--interactive-accent);
+}
+
+/* Phase 2: heatmap widget header. Grid/ramp styles land in Phase 3. */
+
+.work-heatmap-widget {
+	max-width: 760px;
+	margin: 0 auto;
+}
+
+.work-heatmap-header {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	margin-bottom: 0.6em;
+	flex-wrap: wrap;
+}
+
+.work-heatmap-nav {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	flex: 1;
+	justify-content: center;
+	flex-wrap: wrap;
+}
+
+.work-heatmap-title {
+	font-weight: 600;
+	min-width: 10em;
+	text-align: center;
+	color: var(--text-normal);
+	cursor: pointer;
+}
+
+.work-heatmap-title:hover {
+	text-decoration: underline;
+}
+
+.work-heatmap-view-select {
+	margin-left: 0.4em;
+}
+
+.work-heatmap-header-right {
+	display: flex;
+	align-items: center;
+	gap: 0.5em;
+}
+
+/* Phase 3: color ramps and the year grid. The two schemes are CSS custom
+   properties on the widget root, toggled by a class, so Phase 7's color
+   scheme picker only ever has to flip which class is present. */
+
+.work-heatmap-widget {
+	--hm-level-0: var(--background-modifier-border);
+}
+
+.work-heatmap-widget.work-heatmap-scheme-lime {
+	--hm-level-1: #1f3a1a;
+	--hm-level-2: #2f6b22;
+	--hm-level-3: #4a9e2c;
+	--hm-level-4: #74c93c;
+	--hm-level-5: #a8e85a;
+}
+
+.work-heatmap-widget.work-heatmap-scheme-ice {
+	--hm-level-1: #16304a;
+	--hm-level-2: #1e5a82;
+	--hm-level-3: #2a8ab8;
+	--hm-level-4: #4fb8dd;
+	--hm-level-5: #8fe3f5;
+}
+
+.work-heatmap-cell {
+	background: var(--hm-level-0);
+	border-radius: var(--radius-s, 4px);
+}
+
+.work-heatmap-cell.hm-level-1 { background: var(--hm-level-1); }
+.work-heatmap-cell.hm-level-2 { background: var(--hm-level-2); }
+.work-heatmap-cell.hm-level-3 { background: var(--hm-level-3); }
+.work-heatmap-cell.hm-level-4 { background: var(--hm-level-4); }
+.work-heatmap-cell.hm-level-5 { background: var(--hm-level-5); }
+
+.work-heatmap-cell.is-today {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-heatmap-body {
+	overflow-x: auto;
+}
+
+.work-heatmap-year-wrap {
+	--hm-year-cell: 11px;
+	--hm-year-label-w: 2em;
+	display: inline-flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 100%;
+}
+
+.work-heatmap-year-months {
+	display: grid;
+	grid-template-columns: var(--hm-year-label-w) repeat(53, var(--hm-year-cell));
+	gap: 2px;
+}
+
+.work-heatmap-year-month-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.work-heatmap-year-body {
+	display: grid;
+	grid-template-columns: var(--hm-year-label-w) 1fr;
+	gap: 2px;
+}
+
+.work-heatmap-year-weekday-labels {
+	display: grid;
+	grid-template-rows: repeat(7, var(--hm-year-cell));
+	gap: 2px;
+}
+
+.work-heatmap-year-weekday-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	display: flex;
+	align-items: center;
+}
+
+.work-heatmap-year-grid {
+	display: grid;
+	grid-template-columns: repeat(53, var(--hm-year-cell));
+	grid-template-rows: repeat(7, var(--hm-year-cell));
+	grid-auto-flow: column;
+	gap: 2px;
+}
+
+.work-heatmap-year-cell {
+	width: var(--hm-year-cell);
+	height: var(--hm-year-cell);
+}
+
+.work-heatmap-year-cell.is-out-of-range {
+	background: transparent;
+	visibility: hidden;
+}
+
+/* Phase 4: month and week grids */
+
+.work-heatmap-month-weekdays {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 2px;
+	margin-bottom: 2px;
+}
+
+.work-heatmap-month-weekday {
+	text-align: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	padding: 0.2em 0;
+}
+
+.work-heatmap-month-grid {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	grid-template-rows: repeat(6, 1fr);
+	gap: 2px;
+}
+
+.work-heatmap-month-cell {
+	min-height: 3em;
+	padding: 0.25em;
+}
+
+.work-heatmap-month-cell.is-other-month {
+	opacity: 0.45;
+}
+
+.work-heatmap-month-cell-date {
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
+
+.work-heatmap-week-grid {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 0.4em;
+}
+
+.work-heatmap-week-cell {
+	min-height: 5em;
+	padding: 0.5em;
+	display: flex;
+	flex-direction: column;
+	gap: 0.2em;
+}
+
+.work-heatmap-week-cell-weekday {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.work-heatmap-week-cell-date {
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+/* Phase 6: title-click period pickers */
+
+.work-heatmap-picker-modal .modal-content {
+	max-width: 760px;
+}
+
+.work-heatmap-picker-weekdays {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 2px;
+	margin-bottom: 2px;
+}
+
+.work-heatmap-picker-weekday {
+	text-align: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.work-heatmap-picker-week-grid {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.work-heatmap-picker-week-row {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+	gap: 2px;
+	padding: 0.3em 0;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+}
+
+.work-heatmap-picker-week-row:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-heatmap-picker-week-row.is-selected {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-heatmap-picker-day {
+	text-align: center;
+	color: var(--text-normal);
+}
+
+.work-heatmap-picker-day.is-other-month {
+	color: var(--text-muted);
+	opacity: 0.5;
+}
+
+.work-heatmap-picker-month-grid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 0.8em;
+}
+
+.work-heatmap-picker-mini-month {
+	padding: 0.4em;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+	background: var(--background-secondary);
+}
+
+.work-heatmap-picker-mini-month:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-heatmap-picker-mini-month.is-selected {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.work-heatmap-picker-mini-month-label {
+	text-align: center;
+	font-size: var(--font-ui-small);
+	font-weight: 600;
+	margin-bottom: 0.3em;
+	color: var(--text-normal);
+}
+
+.work-heatmap-picker-mini-weekdays,
+.work-heatmap-picker-mini-grid {
+	display: grid;
+	grid-template-columns: repeat(7, 1fr);
+}
+
+.work-heatmap-picker-mini-weekday {
+	text-align: center;
+	font-size: 0.6em;
+	color: var(--text-muted);
+}
+
+.work-heatmap-picker-mini-day {
+	text-align: center;
+	font-size: 0.65em;
+	color: var(--text-normal);
+}
+
+.work-heatmap-picker-mini-day.is-other-month {
+	color: var(--text-muted);
+	opacity: 0.4;
+}
+
+.work-heatmap-picker-year-grid {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.6em;
+	justify-content: center;
+}
+
+.work-heatmap-picker-year {
+	padding: 0.6em 1.2em;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+	background: var(--background-secondary);
+	color: var(--text-normal);
+}
+
+.work-heatmap-picker-year:hover {
+	background: var(--background-modifier-hover);
+}
+
+.work-heatmap-picker-year.is-selected {
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+/* Phase 7: Tag Menu modal and color scheme */
+
+.work-heatmap-tag-menu-toggle-all {
+	display: flex;
+	justify-content: center;
+	gap: 0.6em;
+	margin-bottom: 0.9em;
+}
+
+.work-heatmap-tag-menu-grid {
+	display: grid;
+	grid-template-columns: repeat(5, 1fr);
+	gap: 0.6em;
+	justify-items: center;
+	margin-bottom: 1em;
+}
+
+.work-heatmap-tag-menu-row {
+	display: flex;
+	align-items: center;
+	gap: 0.4em;
+	padding: 0.3em 0.5em;
+	border-radius: 999px;
+	background: var(--background-secondary);
+	width: 100%;
+	justify-content: space-between;
+}
+
+.work-heatmap-tag-menu-name {
+	font-size: var(--font-ui-small);
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.work-heatmap-tag-menu-toggle {
+	width: 2em;
+	height: 1.1em;
+	border-radius: 999px;
+	background: var(--background-modifier-border);
+	position: relative;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.work-heatmap-tag-menu-toggle::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 0.9em;
+	height: 0.9em;
+	border-radius: 50%;
+	background: var(--text-on-accent);
+	transition: left 0.1s ease;
+}
+
+.work-heatmap-tag-menu-toggle.is-on {
+	background: var(--interactive-accent);
+}
+
+.work-heatmap-tag-menu-toggle.is-on::after {
+	left: calc(100% - 0.9em - 2px);
+}
+
+.work-heatmap-tag-menu-scheme-row {
+	justify-content: center;
+	gap: 0.6em;
+}
+
+/* Phase 8: hover tag breakdown tooltip */
+
+.work-heatmap-tooltip {
+	/* Appended to document.body (see renderHeatmapWidget) so this `fixed`
+	   positioning is always relative to the real viewport, never to a
+	   scrolled, transformed ancestor inside the note. left/top are set in
+	   JS (positionHeatmapTooltip), measured against the tooltip's own
+	   rendered size, so no transform-based offset is needed here. */
+	position: fixed;
+	z-index: var(--layer-tooltip, 70);
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	box-shadow: var(--shadow-s, 0 2px 8px rgba(0, 0, 0, 0.3));
+	padding: 0.5em 0.7em;
+	min-width: 10em;
+	max-width: 16em;
+	/* Scales to many tags: once the tag list would exceed the viewport
+	   height, this scrolls internally instead of being cropped or pushing
+	   off-screen. */
+	max-height: calc(100vh - 20px);
+	overflow-y: auto;
+	pointer-events: none;
+}
+
+.work-heatmap-tooltip-date {
+	font-size: var(--font-ui-small);
+	font-weight: 600;
+	color: var(--text-normal);
+	margin-bottom: 0.3em;
+}
+
+.work-heatmap-tooltip-row {
+	display: flex;
+	align-items: center;
+	gap: 0.4em;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-normal);
+	padding: 0.1em 0;
+}
+
+.work-heatmap-tooltip-row span:last-child {
+	margin-left: auto;
+	font-weight: 600;
+}
+
+.work-heatmap-tooltip-total {
+	border-bottom: 1px solid var(--background-modifier-border);
+	padding-bottom: 0.3em;
+	margin-bottom: 0.2em;
+	font-weight: 600;
+}
+
+.work-heatmap-tooltip-tag-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Phase 9: stats line (daily average, days active, longest/current streak) */
+
+.work-heatmap-stats {
+	display: flex;
+	justify-content: center;
+	gap: 1.5em;
+	margin-top: 0.8em;
+	padding-top: 0.6em;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.work-heatmap-stat {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.1em;
+	min-width: 4.5em;
+}
+
+.work-heatmap-stat-value {
+	font-size: var(--font-ui-medium);
+	font-weight: 700;
+	color: var(--text-normal);
+}
+
+.work-heatmap-stat-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+/* Phase 10: Switch Graph 24-hour line chart */
+
+.work-heatmap-graph-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6em;
+}
+
+.work-heatmap-graph-svg {
+	width: 100%;
+	height: auto;
+}
+
+.work-heatmap-graph-axis {
+	stroke: var(--text-muted);
+	stroke-width: 1;
+}
+
+.work-heatmap-graph-gridline {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+	stroke-dasharray: 3 3;
+}
+
+.work-heatmap-graph-tick-label {
+	font-size: 9px;
+	fill: var(--text-muted);
+}
+
+.work-heatmap-graph-axis-title {
+	font-size: 10px;
+	font-weight: 600;
+	fill: var(--text-muted);
+}
+
+.work-heatmap-graph-line {
+	fill: none;
+	stroke-width: 2;
+}
+
+.work-heatmap-graph-guideline {
+	stroke: var(--text-muted);
+	stroke-width: 1;
+	stroke-dasharray: 4 3;
+	pointer-events: none;
+}
+
+.work-heatmap-graph-dot {
+	stroke: var(--background-primary);
+	stroke-width: 1.5;
+	pointer-events: none;
+}
+
+.work-heatmap-graph-legend {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.8em;
+}
+
+.work-heatmap-graph-legend-entry {
+	display: flex;
+	align-items: center;
+	gap: 0.3em;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-normal);
+}
+
+.work-heatmap-graph-empty {
+	text-align: center;
+	color: var(--text-muted);
+	padding: 2em 0;
+}

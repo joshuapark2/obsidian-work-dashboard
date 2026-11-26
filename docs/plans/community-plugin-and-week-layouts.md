@@ -1,0 +1,370 @@
+# Work Dashboard: community plugin release and week layouts
+
+Turn the vault-local `work-dashboard` plugin into a BRAT-distributed plugin in its own repo, with a settings tab that replaces the three hardcoded constants (`WORK_LIST_PATH`, `ARCHIVE_PATH`, `ARCHIVE_NOTE_YEAR`), safe path-change behavior, a Starting Point first-run flow, backup/restore, an opt-in legacy archive importer, and three selectable board layouts (Monday-Friday, Sunday-Saturday, Monday-Sunday). Thirteen phases, one commit each. Development happens in a throwaway test vault so no phase can touch real notes; the work vault and art vault are cut over to BRAT at the end.
+
+Mode: **Known Shape.** Every file that changes is named below. There is no Discovery phase.
+
+## Execution protocol
+
+This plan is executed as a file, not from memory.
+
+- **`docs/plans/community-plugin-and-week-layouts.md` in the new plugin repo is the single source of truth.** It is created in Phase 0 with this document's full content. The Cursor plan file is reduced to a pointer at that point so there are never two competing copies.
+- **Re-read the plan file before starting each phase.** Open it and read the phase section; do not rely on recalled context from earlier in the conversation.
+- **Do each phase exactly as written.** No re-planning, no scope changes, no opportunistic improvements.
+- **Flag deviations, do not make them.** If reality contradicts the plan, stop, report expected versus observed with concrete evidence, propose options, and wait for a decision. Guessing is not allowed.
+- **An approved deviation is written into the plan file in the same commit as the code that implements it**, with a `plan:` note in the commit body, so drift is reviewable as a diff.
+- **Commit after every phase**, scoped to the files that phase touched, with conventional impersonal commit subjects. No personal name, no co-author trailer, no ticket keys.
+- **The plugin repo never contains vault content.** No `data.json`, no backups, no note text, no vault folder names. `.gitignore` enforces it and Phase 9 audits it.
+- **No `git push`** unless explicitly asked.
+- **Stop points are hard stops.**
+
+## Repo state at planning time
+
+Observed Nov 25, 2026. Re-verify at Phase 0 and record any delta as a deviation rather than forcing these numbers to be true.
+
+- Work vault repo root is `JP-Work-Vault/`, branch `main`, 65 commits, working tree **clean**, remote `origin` at `git@github.com:joshuapark2/obsidian_saved.git`.
+- `HEAD` is `262b871 revert(work-dashboard): restore pre-settings-tab plugin and vault state`. The plugin is at the known-good **0.2.0** baseline; the earlier settings-tab attempt (`77028ad`, `6c550c4`, `091a36f`) was reverted in full.
+- Second vault: `JP-Art-Vault` at `04 - Obsidian/JP-Art-Vault`, **not a git repo**. Its todo note is `10-19 Journaling, Logistics and Life/14 Daily Todo Journal/14.01 Daily Todo List.md`.
+- `gh` CLI **2.106.0**, authenticated as `joshuapark2` with scopes `gist`, `read:org`, `repo`. Repo creation is therefore an agent action in Phase 0. `gh`'s git protocol is set to **https**, while the work vault's existing `origin` uses SSH — the new repo may end up with an https remote, which is fine and needs no correction.
+
+## Deviations
+
+Entries are filed in **phase order**, so "what do I need to know before Phase N" is one lookup. Entries belonging to no single phase sit at the end. Nothing here is ever edited away or deleted; a superseded entry gets a follow-up entry instead.
+
+*(empty at planning time)*
+
+## Shape of the change
+
+A living allowlist. Touching a file not listed here is itself a deviation: stop, name the file and why, and wait. An approved addition is appended to this section in the same commit as the code that touches it.
+
+**New plugin repo (`obsidian-work-dashboard`), cloned into the test vault at `.obsidian/plugins/work-dashboard/`:**
+
+- `main.js` — all code changes. One file: Obsidian's loader does not resolve `require('./lib/...')` between plugin files (proven in the archived build), so nothing is split out.
+- `styles.css` — settings-tab, modal, and new board-row styles appended to the existing 1,176 lines.
+- `manifest.json` — version bumps, `author`, `authorUrl`, `description`.
+- `versions.json` — new, required by Obsidian's update checker.
+- `README.md` — new, the beginner-facing setup guide.
+- `CHANGELOG.md` — carried over and extended.
+- `LICENSE` — new, MIT.
+- `.gitignore` — new. Must exclude `data.json`, `backups/`, `.DS_Store`, and anything note-shaped.
+- `.github/workflows/release.yml` — new, attaches the three build files to a tagged release.
+- `docs/plans/community-plugin-and-week-layouts.md` — this plan.
+- `docs/screenshots/*.png` — captured from the test vault against dummy content only.
+
+**Work vault repo (`JP-Work-Vault`), Phase 10 only:**
+
+- `.gitignore` — gains the plugin's code files so the vault repo stops tracking plugin code.
+- `.obsidian/community-plugins.json` — unchanged in content; BRAT already present.
+- `20.02 TODO Work List.md` and `20.05 Todo Archive 2026.md` — **read-only** except for fence re-verification. No phase rewrites their content.
+- `.obsidian/plugins/work-dashboard/data.json` — stays tracked in the vault repo as vault data. Never committed in a phase commit.
+- `.obsidian/plugins/work-dashboard/archive/*.md` — stays tracked. Historical record of this vault's build; not copied into the new repo.
+
+**Art vault, Phase 11 only:** BRAT install plus two new notes created at that phase. `14.01 Daily Todo List.md` is **read-only** unless the owner explicitly runs the legacy importer.
+
+## Reuse audit
+
+- **Existing inputs:** module constants `WORK_LIST_PATH`, `ARCHIVE_PATH` (`main.js:27-30`), `ARCHIVE_NOTE_YEAR` (`main.js:34`); `DAY_ORDER` / `DAY_INFO` (`main.js:138-148`); `data.json` keys `schemaVersion`, `imported`, `tags`, `retiredTags`, `events`, `thisWeek`, `nextWeek`, `undo`, `completions`, `heatmap`, `idsDeduped`.
+- **Existing producers:** `buildDefaultData` (`main.js:391`), `blankWeekSkeleton` (`main.js:377`), `importWeekBlock` (`main.js:288`), the checkbox handler calling `recordCompletion` (`main.js:566`).
+- **Existing consumers:** `renderWeekBoard` (`main.js:619`), `renderCalendarGrid` (`main.js:2349`), `renderHeatmapWidget` (`main.js:2793`), `renderArchiveNavigator` (`main.js:2548`), `performRollWeek` (`main.js:2488`), `getArchiveStructure` (`main.js:2556`), `refreshWorkListViews` (`main.js:2467`), `serializeWeek` (`main.js:257`), `serializeWeekBodyForArchive` (`main.js:448`).
+- **Owning domain and file convention:** one plugin, one `main.js`, no bundler, no relative `require`. CommonJS. Styles appended to the single `styles.css`.
+- **Proven gap:** the three paths/year values are compile-time constants with no settings surface at all. The five-day Monday week is encoded in two places that cannot be reached from configuration: `DAY_ORDER`'s five entries, and `addDays(monday, 4)` as the week's end in both `weekRangeLabel` (`main.js:228`) and `archiveWeekHeading` (`main.js:432`).
+- **Smallest necessary addition:** one `settings` object in `data.json` (`dashboardNotePath`, `archiveNotePath`, `archiveBaseYear`, `weekLayout`, `startDate`) plus `applySettings()` that pushes values onto the same module-level variables every existing function already reads. That is the approach the reverted attempt used, and it worked; it was the path *validation* and the roll-week write race that failed, so those are rebuilt first, in Phase 1, before settings exist.
+- **Deliberately not added:**
+  - No `weekStart` or `weekEnd` field on each week object. `week.monday` stays the stored anchor in all three layouts and the displayed span is derived, so there is **zero data migration** and ISO week numbering stays identical across layouts.
+  - No rename of the `monday` key. It is read in nine places and renaming buys nothing.
+  - No new per-day booleans. `dayOrder()` and `dayOffset(dayKey)` derive everything from `settings.weekLayout`.
+  - No re-benchmarking of archive parsing or heatmap bucketing. Already measured sub-millisecond against a decade of synthetic data in `archive/PLAN-heatmap.md`. Do not add caching or lazy-loading "to be safe."
+
+## Feasibility evidence
+
+Scoped to facts that would change the plan if false.
+
+- **Obsidian 1.12.4.** Observed: `defaults read /Applications/Obsidian.app/Contents/Info.plist CFBundleShortVersionString`.
+- **`AbstractInputSuggest`, `fileManager.renameFile`, and `getAbstractFileByPath` all exist in the installed build.** Observed: each string matches in `/Applications/Obsidian.app/Contents/Resources/obsidian.asar`. The path-suggestion dropdown and the move-on-path-change behavior both depend on these. Degrade to a plain text field if `AbstractInputSuggest` is absent in a future version.
+- **BRAT is installed and enabled in the work vault** (`obsidian42-brat` in `.obsidian/community-plugins.json`) but has **no `data.json`**, so no beta plugin is registered yet. Observed.
+- **Only two constants are vault-specific in the renderer, plus the year.** Confirmed in `archive/PLAN-COMPLETE-SUMMARY.md` and re-verified against `main.js:27-34`.
+- **The 0.2.0 baseline is the last known-good build.** Observed: `git show --stat 262b871` reverts `main.js`, `styles.css`, `manifest.json`, `CHANGELOG.md`, and `data.json` to their content at `e2d6df6`.
+- **The two reverted bug fixes are documented root causes, not guesses.** `091a36f`'s message names them: a truthy file check instead of `instanceof TFile` (a path matching a folder slipped past the guard, then `vault.read` rejected with no visible error), and `performRollWeek` computing its archive insertion before an `await` and writing it inside `vault.process`, which let two overlapping rolls each discard the other's insertion while both advanced `thisWeek`/`nextWeek`. That is what destroyed Week 49 and Week 50.
+- **The legacy archive cannot be safely auto-reformatted.** Observed in `14.01 Daily Todo List.md`: week bullets appear as `- 06.15 - 06.19 (Week 25/53)` with plain-text day headers, as `- 07.06 - 07.12 (Week 28/53) - 3 Months...` with `<mark>` day headers at one indent level, as the same shape at a *different* indent level (lines 677-713), and as week bullets with no day blocks at all (`- 09.21 - 09.27 (Week 39/53) -> Sushi Kingdom`). Free prose, images, and links are interleaved. Hence the opt-in dry-run importer in Phase 8 rather than any automatic rewrite.
+- **Day colors for the two new days already exist in the owner's own convention:** Saturday `#413A3A`, Sunday `#754210`, observed throughout `14.01`. No new palette is invented.
+- **`gh` is installed and authenticated.** Observed Nov 26, 2026: `gh --version` reports 2.106.0 and `gh auth status` reports `joshuapark2` logged in with the `repo` scope, which is what `gh repo create` needs. The agent creates the repo in Phase 0; pushing still waits for an explicit ask, per the execution protocol.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Settings["data.json settings: dashboardNotePath, archiveNotePath, archiveBaseYear, weekLayout, startDate"]
+    SettingTab["WorkDashboardSettingTab"]
+    Apply["applySettings - pushes onto existing module vars, drops archiveCache"]
+    Resolve["resolveMarkdownFile - instanceof TFile"]
+    RenameHook["vault.on('rename') - follow drag and drop"]
+    PathModal["PathChangeModal - move via fileManager.renameFile"]
+    StartModal["StartingPointModal - date, Cancel/Confirm"]
+    Backup["backups/<timestamp>.json - data plus both note texts"]
+    DayOrder["dayOrder() / dayOffset() / weekSpan() derived from weekLayout"]
+    Board["renderWeekBoard - 3/2 or 3/3/1 rows"]
+    Serializer["serializeWeek / archiveWeekHeading / weekRangeLabel"]
+    Roll["performRollWeek - rollInProgress guard, insertion computed inside vault.process"]
+    Heatmap["heatmap - liveWeekDateKeys from span"]
+    Repo["obsidian-work-dashboard repo"]
+    Release["tagged GitHub release"]
+    BRAT["BRAT in work vault and art vault"]
+
+    SettingTab --> Settings --> Apply
+    Apply --> Resolve
+    Apply --> DayOrder
+    SettingTab --> PathModal --> Resolve
+    RenameHook --> Settings
+    SettingTab --> StartModal --> Backup
+    StartModal --> Settings
+    SettingTab --> Backup
+    DayOrder --> Board
+    DayOrder --> Serializer
+    DayOrder --> Heatmap
+    Serializer --> Roll
+    Resolve --> Roll
+    Repo --> Release --> BRAT
+```
+
+## Design decisions settled in planning
+
+These are owner-confirmed. Do not re-decide them mid-execution.
+
+**Week span is derived, never stored.** `week.monday` always holds the ISO Monday of that week, in every layout. The displayed and serialized span is computed:
+
+- `mon-fri`: Monday .. Monday+4 (today's behavior, unchanged)
+- `mon-sun`: Monday .. Monday+6
+- `sun-sat`: Monday-1 .. Monday+5
+
+So `dayOffset('sun')` is `-1` under `sun-sat` and `+6` under `mon-sun`. ISO week numbers stay stable across layouts because they are always computed from the stored Monday.
+
+**Board grid is one rule: rows of three, last row stretched.** Five days give 3/2 (today's layout, byte-identical). Seven days give 3/3/1, so the final day is a single full-width card — Sunday under `mon-sun`, Saturday under `sun-sat`. That is the planning day in each layout, and the widest card is where next-week planning notes go.
+
+**Path changes move, never delete.** A manual path edit opens a confirm modal. If nothing exists at the target, the current note is moved there with `fileManager.renameFile`, which also repairs backlinks. If a note already exists at the target, the modal offers only "use the note already there and leave mine alone" or Cancel. No code path deletes a note. Drag-and-drop renames are followed automatically via `vault.on('rename')`.
+
+**Starting Point is an anchor, not a reset.** It writes a backup first, then sets `startDate`, re-anchors `thisWeek`/`nextWeek`, and derives `archiveBaseYear` from the chosen date — which is what removes the year field from the UI entirely. A **past** date clears plugin data only (`completions`, `events`, `undo`) and leaves the archive note's text untouched; it then lists which archive week sections now sit ahead of the new start and offers their removal as a **second, separate** confirm. A **future** date fast-forwards, rolling each intervening week into the archive so records are kept.
+
+**Legacy archives are never rewritten automatically.** The plugin appends its own heading structure and ignores everything else in the note. Phase 8 adds an opt-in dry-run importer that reports exactly what it would convert and writes nothing until a second explicit command.
+
+---
+
+## Phase 0 — Baseline, test vault, new repo, plan in repo
+
+1. Re-verify the repo state section above against the work vault and record any delta as a deviation.
+2. Create a throwaway test vault at `04 - Obsidian/JP-Plugin-Dev-Vault`, open it once in Obsidian so `.obsidian/` is generated, and enable community plugins.
+3. Create the GitHub repo with `gh`, from the test vault's `.obsidian/plugins/` directory, so the clone lands at exactly the folder name the plugin id requires:
+
+   ```
+   gh repo create joshuapark2/obsidian-work-dashboard \
+     --public \
+     --description "Interactive month calendar, weekday task board, Roll Week, Task Menu, and a tag-completion heatmap for Obsidian." \
+     --disable-wiki \
+     --clone
+   mv obsidian-work-dashboard work-dashboard
+   ```
+
+   Public is deliberate: BRAT against a private repo needs a personal access token in every vault that installs it. Creating a repo is not reversible from the plan's point of view, so **confirm the name and visibility with the owner before running it**, then run it yourself — no browser step is needed. Do not `git push` here; the protocol's no-push rule still holds, and Phase 9 is where a push is explicitly asked for.
+4. Confirm the clone's remote and that the directory name is `work-dashboard`, matching `manifest.json`'s `id`. Obsidian keys the plugin folder to the id, so a folder named `obsidian-work-dashboard` would not load.
+5. Copy `main.js`, `styles.css`, `manifest.json`, and `CHANGELOG.md` verbatim from the work vault's 0.2.0 build. Do **not** copy `data.json` or `archive/`.
+6. Add `.gitignore` (`data.json`, `backups/`, `.DS_Store`, `*.log`), `LICENSE` (MIT), `versions.json` (`{"0.2.0": "1.4.0"}`), and a placeholder `README.md`.
+7. Write this plan to `docs/plans/community-plugin-and-week-layouts.md`. Reduce the Cursor plan file to a pointer at it plus the phase list.
+8. Commit: `chore: scaffold plugin repo from the vault-local 0.2.0 build`.
+
+**Verify:** `gh repo view joshuapark2/obsidian-work-dashboard` reports the repo as public. `node --check main.js` passes. The plugin appears and enables in the test vault with no console error. `git status` in the plugin repo is clean and `git ls-files` contains no `data.json`.
+
+**Stop and ask if:** `gh repo create` fails (report the exact error rather than falling back to a browser step unasked), a repo of that name already exists, the owner wants a different name or visibility, the plugin will not load from the test vault, or the work vault's tree is not clean.
+
+## Phase 1 — Rebuild the two reverted safety fixes
+
+These are prerequisites. They land before any settings code, because every later phase lets a path point somewhere invalid and lets Roll Week run more than once.
+
+1. Add `resolveMarkdownFile(path)`: returns the file only when `getAbstractFileByPath(path)` yields something that is `instanceof TFile` and ends in `.md`, else `null`. Import `TFile` from `obsidian`.
+2. Add `archiveFileReady()` and `dashboardFileReady()` built on it.
+3. `performRollWeek`: check `archiveFileReady()` first and bail with a `Notice` naming the bad path. Move the `insertArchiveEntry` call **inside** the `vault.process` callback so it builds from the text `process` hands it, not from text captured before an earlier `await`. Add a `rollInProgress` instance flag that blocks a second roll while one is in flight, cleared in a `finally`.
+4. `undoLastRoll`: same `vault.process` discipline and the same `rollInProgress` guard.
+5. Replace every other bare `getAbstractFileByPath` truthy check in the plugin with `resolveMarkdownFile`.
+
+**Commit:** `fix: resolve note paths strictly and make roll week write-safe`.
+
+**Verify:** `node --check main.js`. In the test vault, with dummy content: run Roll Week, confirm one archive entry; Undo Last Roll, confirm it reverts. Click Roll Week twice in rapid succession and confirm exactly one roll happened (one archive entry, weeks advanced once). Temporarily point the archive constant at a folder path and confirm Roll Week refuses with a Notice instead of failing silently.
+
+**Stop and ask if:** the double-click test still produces two rolls, or `vault.process` behaves differently than the commit message for `091a36f` describes.
+
+## Phase 2 — Settings tab with validated note paths
+
+1. Add a `settings` object to `buildDefaultData`: `{ dashboardNotePath: '', archiveNotePath: '', archiveBaseYear: null, weekLayout: 'mon-fri', startDate: null }`. Bump `SCHEMA_VERSION` to 3; a v2 file fills the missing key through the existing `Object.assign(buildDefaultData(), loaded)` merge, so there is no migration function.
+2. Add `applySettings()`, called in `onload` after the merge and after every settings write: pushes `dashboardNotePath`/`archiveNotePath`/`archiveBaseYear` onto the module-level `WORK_LIST_PATH`/`ARCHIVE_PATH`/`ARCHIVE_NOTE_YEAR` variables (change `const` to `let`) and clears `this.archiveCache` so a changed path or year cannot serve a stale parse.
+3. Add `WorkDashboardSettingTab` with two text settings. Each carries a one-line description that answers the "what is this for" question directly:
+   - **Dashboard note** — "The note that renders your calendar, week boards, and heatmap."
+   - **Archive note** — "The note that finished weeks get written into when you Roll Week."
+4. Attach `AbstractInputSuggest` to both fields, matching the typed text anywhere in a vault markdown path, exact-prefix matches ranked first, rendering basename over path like Obsidian's own Attachment-folder suggester. Fall back to a plain text field if the class is unavailable.
+5. Inline validation under each field, re-evaluated on every keystroke and on tab open: empty, "no note at that path", "that path is a folder", or a checkmark with the resolved path.
+6. Every fence processor renders a labeled empty state — "Open Settings → Work Dashboard and set your dashboard and archive note paths" — instead of throwing when its path is unset or invalid.
+7. The This Week toolbar's Roll Week button is disabled with an inline warning banner whenever `archiveFileReady()` is false, re-evaluated on every render.
+8. Bump `manifest.json` and `versions.json` to `0.3.0`.
+
+**Commit:** `feat: add settings tab with validated note paths`.
+
+**Verify (owner, in the test vault):** with both paths blank, every fence shows the empty state and nothing throws. Type a partial note name and confirm the dropdown suggests markdown files. Set both paths and confirm boards, calendar, archive navigator, and heatmap all render without a reload. Point the archive path at a folder and confirm the inline error plus the disabled Roll Week button with its banner. Reload Obsidian and confirm both paths persisted.
+
+**Stop and ask if:** `AbstractInputSuggest` is not constructible in this build, or a settings change needs a reload to take effect (it must not).
+
+## Phase 3 — Follow renames, move notes on path change
+
+1. Register `vault.on('rename')`. If the renamed file's old path equals either configured path, write the new path into settings, save, call `applySettings()`, and show a Notice naming what moved. This covers drag-and-drop with no user action.
+2. Add `PathChangeModal`, opened when a path field is committed to a value different from the current one and a note exists at the *current* path:
+   - Target path empty in the vault → offer **Move** (`fileManager.renameFile` from current to target, creating parent folders if needed) or **Create blank note there** or Cancel.
+   - A note already exists at the target → offer **Use that note, leave mine alone** or Cancel. No delete option exists.
+3. Define the mixed-validity matrix explicitly, and implement exactly this:
+   - Dashboard valid, archive invalid → boards, calendar, and heatmap render; Roll Week disabled with its banner; a heatmap day click reports that no archive is configured rather than throwing.
+   - Archive valid, dashboard invalid → the archive navigator renders normally; nothing else is affected.
+   - Both invalid → every fence shows the Phase 2 empty state.
+4. `refreshWorkListViews` already repoints by path; confirm it reads the current `WORK_LIST_PATH` rather than a captured copy, and that it refreshes all matching leaves.
+
+**Commit:** `feat: follow note renames and move notes on path change`.
+
+**Verify (owner, in the test vault):** drag the dashboard note into another folder and confirm the settings field updates itself and the fences still render. Edit the archive path to a brand-new path, choose Move, and confirm one note exists at the new path with its content intact and no note left behind. Edit it to a path where a note already exists and confirm the only options are "use that one" and Cancel. Walk all three mixed-validity rows above.
+
+**Stop and ask if:** `fileManager.renameFile` does not create missing parent folders, or a rename of an *unrelated* note triggers the settings update.
+
+## Phase 4 — Backup and restore
+
+Built before Starting Point, because Starting Point depends on it.
+
+1. `writeBackup(label)` writes one JSON file to `.obsidian/plugins/work-dashboard/backups/<ISO-timestamp>-<label>.json` containing the full `data.json` object plus the current full text of both configured notes. Uses the adapter so the file never appears as a vault note.
+2. Settings gains a **Backups** section: a **Back up now** button, and a **Restore from backup** control listing existing backups newest-first with their timestamp and label.
+3. Restore shows a confirm modal naming exactly what will be overwritten, writes a fresh pre-restore backup first, then replaces `data.json` and both notes' text, calls `applySettings()`, and refreshes open views.
+4. Keep the newest 20 backups and prune older ones, so the folder cannot grow without bound.
+5. `.gitignore` already excludes `backups/`; confirm it.
+
+**Commit:** `feat: add settings backup and restore`.
+
+**Verify (owner, in the test vault):** click Back up now and confirm one JSON file appears under `backups/`. Delete a task, add a calendar event, restore the backup, and confirm both notes and all plugin data return to the backed-up state. Confirm backups do not appear in the file explorer and `git status` stays clean.
+
+**Stop and ask if:** restoring leaves a view stale after refresh, or a backup file lands anywhere a vault search can see it.
+
+## Phase 5 — Starting Point and the derived archive year
+
+1. Remove the `ARCHIVE_NOTE_YEAR` constant's role as a user-facing value. `settings.archiveBaseYear` is derived from `startDate`'s year and is never shown as an input field. `insertArchiveEntry`'s existing `# <year>` rollover already handles a later week, so nothing needs maintaining when the year turns over.
+2. Add a **Starting Point** button in settings, directly below the two path fields, with help text: "Sets which week your boards start on, and anchors your archive."
+3. `StartingPointModal`: a date input defaulting to today, Cancel and Confirm bottom-right, styled like `RollWeekConfirmModal`.
+4. On Confirm, always `writeBackup('starting-point')` first, then branch:
+   - **No existing data** (`startDate` unset, `completions` empty, `events` empty, no archive week headings) → set `startDate` and `archiveBaseYear`, re-anchor `thisWeek` to the ISO Monday of the chosen date and `nextWeek` to the following Monday, both as blank skeletons.
+   - **Chosen date is in the past relative to existing data** → confirm #1 states exactly what it clears, with counts read from the live data ("this clears 142 completion events and 6 calendar events; your archive note is not touched"), then clears `completions`, `events`, and `undo` and re-anchors the weeks. Then, as a **separate** confirm #2, list the archive week headings that now sit ahead of the new start and offer to remove those sections. Declining #2 leaves the note exactly as it was.
+   - **Chosen date is in the future** → confirm states how many weeks will be fast-forwarded, then rolls each intervening week into the archive in order, so records are kept, and lands `thisWeek` on the chosen week.
+5. Until `startDate` is set, the dashboard fences render a one-line prompt pointing at the Starting Point button, alongside the Phase 2 path prompt if paths are also unset.
+
+**Commit:** `feat: add starting point setup and derive the archive year`.
+
+**Verify (owner, in the test vault):** on a blank install, set paths then Starting Point to today and confirm This Week anchors to the right Monday and the heatmap and calendar both land on today. Add data, then run Starting Point with a past date: confirm the counts in confirm #1 match reality, confirm the archive note is unchanged after accepting #1 and declining #2, then re-run and accept #2 and confirm only the listed sections are gone. Run Starting Point with a date three weeks out and confirm three archive entries appear in order and nothing was lost. Confirm a backup exists before each run.
+
+**Stop and ask if:** the fast-forward path produces archive entries out of order, or the counts shown in confirm #1 disagree with `data.json`.
+
+## Phase 6 — Make week start and length configurable (data layer)
+
+No visible layout change yet; this phase makes the five-day Monday week stop being hardcoded.
+
+1. Extend `DAY_INFO` to seven entries, adding `sat: { name: 'Saturday', color: '#413A3A' }` and `sun: { name: 'Sunday', color: '#754210' }`. `NAME_TO_KEY` picks the new names up automatically, so the importer accepts seven day names.
+2. Replace the `DAY_ORDER` constant with `dayOrder()`, returning `['mon','tue','wed','thu','fri']`, `['sun','mon','tue','wed','thu','fri','sat']`, or `['mon','tue','wed','thu','fri','sat','sun']` from `settings.weekLayout`.
+3. Add `dayOffset(dayKey)` (days from the stored Monday, per the span table in the design-decisions section) and `weekSpan(week)` returning `{ start, end }` Dates.
+4. Rewrite `weekRangeLabel` and `archiveWeekHeading` to use `weekSpan(week).end` instead of `addDays(monday, 4)`. Week numbers still come from `isoWeekInfo(week.monday)`, unchanged.
+5. Replace every `DAY_ORDER` iteration with `dayOrder()`: `serializeWeek`, `serializeWeekBodyForArchive`, `blankWeekSkeleton`, `seedIdCounter`, `dedupeItemIds`, `deleteTag`, `dumpHeatmapLog`.
+6. `blankDayItems` keeps its Friday variant and uses the same plain shape for Saturday and Sunday.
+7. Replace `weekDateKeysFromMonday(mondayIso)` with `liveWeekDateKeys(week)` built from `weekSpan`. Note the consequence and keep it: under `mon-fri`, Saturday and Sunday are no longer treated as "this week, not archived yet," so clicking them in the heatmap reports no archived week found — which is correct, since no `mon-fri` archive heading ever covers them.
+
+**Commit:** `refactor: make week start and length configurable`.
+
+**Verify:** `node --check main.js`. With `weekLayout` still `mon-fri`, run the existing dry-run import command against the test vault's dashboard note and confirm a byte-identical round trip — this is the regression gate proving the refactor changed nothing for the default layout. Confirm `weekRangeLabel` and the archive heading render the same `MM.DD - MM.DD` as before. Roll Week and Undo once and diff the archive note against a copy taken before the phase.
+
+**Stop and ask if:** the dry-run round trip is not byte-identical under `mon-fri`, which means the serializer changed behavior and the phase must not be committed as-is.
+
+## Phase 7 — Board layouts in the settings tab
+
+1. Add a **Week layout** dropdown: "Monday to Friday", "Sunday to Saturday", "Monday to Sunday". Help text: "Which days your board shows. Changing this keeps all your existing tasks."
+2. `renderWeekBoard` builds rows from one rule: chunk `dayOrder()` into rows of three and stretch the final row. Five days give 3/2 (existing classes unchanged), seven give 3/3/1.
+3. Add `.work-week-board-row-single { grid-template-columns: 1fr; }` to `styles.css`. Reuse the existing `-row-top` and `-row-bottom` classes for the three- and two-card rows; do not restyle the day card itself.
+4. `renderDayCard` computes its date as `addDays(weekStart, indexInDayOrder)` using `weekSpan`, not `DAY_ORDER.indexOf`.
+5. Layout switch semantics, both weeks:
+   - **Lengthening** (five to seven days) adds `blankDayItems` for the newly visible days.
+   - **Shortening** (seven to five) with items on a day about to disappear → block the switch and open a modal naming the days and item counts, offering **Move those items to Friday** or Cancel. Items are never silently dropped. Completion events stay in the log either way, matching the existing rule that deleting a task does not erase its history.
+   - Changing start day only (`mon-sun` to `sun-sat`) moves no items; it only changes `dayOffset('sun')`, so Sunday's card changes date by seven days. State this in the confirm so it is not a surprise.
+6. Task Menu day pickers and the Add Task modal read `dayOrder()` so they list the right days.
+
+**Commit:** `feat: add weekday layout options to the board`.
+
+**Verify (owner, in the test vault):** under `mon-fri` confirm the board is pixel-identical to before. Switch to `mon-sun` and confirm 3/3/1 with Sunday full-width, correct dates, and the existing Monday-to-Friday tasks untouched. Switch to `sun-sat` and confirm Sunday leads, Saturday is full-width, and Sunday's date is the day before Monday. Put a task on Saturday, switch back to `mon-fri`, and confirm the modal appears and Move-to-Friday preserves it. Confirm the week label and a fresh Roll Week archive heading both show the layout's real span. Confirm the heatmap still lights the right day on a checkbox toggle in all three layouts.
+
+**Stop and ask if:** 3/3/1 reads badly at the note's real width, in which case 3/2/2 is the agreed fallback.
+
+## Phase 8 — Opt-in legacy archive import
+
+1. Add command `Dry-run legacy archive import`: scans the configured archive note for bullet-style week entries matching `- MM.DD - MM.DD (Week N/D)[ - note]`, with or without `<mark>` day headers, at any indent depth. Reports to the console and a Notice: weeks it can convert, weeks it can only convert partially, and every line it would leave untouched. **Writes nothing.**
+2. Add command `Import legacy archive (writes)`: writes a backup first, then converts only the fully-parseable weeks into the plugin's `## <Month>` / `### Week N - MM.DD - MM.DD` structure, leaving everything it could not parse exactly where it is, in place, with an explanatory HTML comment above the converted region.
+3. Both commands are commands only. Nothing in the settings tab or any fence triggers them, and nothing runs automatically on detecting a non-matching archive.
+
+**Commit:** `feat: add opt-in legacy archive import with dry run`.
+
+**Verify (owner):** copy the `# Archive` section of `14.01 Daily Todo List.md` into a note in the **test vault**, point the archive path at it, and run the dry run. Confirm the report names the four distinct shapes observed in the feasibility section and that the unparseable prose, images, and links are all listed as untouched. Then run the writing command and confirm the untouched content is byte-identical to before and a backup exists.
+
+**Stop and ask if:** the dry run claims it can convert a week whose output the owner does not recognize, or the writing command alters a single line it reported as untouched.
+
+## Phase 9 — Docs, release workflow, and repo hygiene audit
+
+1. Write `README.md` as a beginner step-by-step, in this order: what the three features do (one short paragraph and one screenshot each); install via BRAT (add the repo as a beta plugin, enable Work Dashboard); manual install fallback; **first-time setup** — set the two note paths, with one sentence each explaining what they are for, then press Starting Point; add the five fences (`work-calendar`, `work-week`, `work-week-next`, `work-heatmap` in the dashboard note, `work-archive` in the archive note) with copy-paste blocks; choose a week layout; back up and restore; how updates arrive through BRAT.
+2. Capture screenshots into `docs/screenshots/` from the **test vault with dummy content only** — "Sample Task", "Team Sync", generic tag names. Never a screenshot of real notes.
+3. Fill in `manifest.json`'s `description`, `author`, and `authorUrl`. No personal name in any committed doc, per the repo's own convention.
+4. Add `.github/workflows/release.yml`: on a `v*` tag push, attach `main.js`, `manifest.json`, and `styles.css` to a GitHub Release.
+5. Extend `CHANGELOG.md` for `0.3.0` with the settings tab, path handling, Starting Point, backups, layouts, and the legacy importer.
+6. **Hygiene audit, and record the output in the plan file:** `git ls-files` must contain no `data.json`, no `backups/`, no note text, and no reference to a real vault folder name. `rg -i 'JP-Work-Vault|20\.02|20\.05|Jira Tickets'` across tracked files must return nothing outside this plan's own historical notes.
+7. Bump to `0.3.0` in `manifest.json` and `versions.json` if not already, commit, then tag `0.3.0`.
+
+**Commit:** `docs: add setup guide, release workflow, and changelog for 0.3.0`.
+
+**Verify:** the audit commands above return clean. The workflow file is valid YAML. **This is the phase where a push is explicitly asked for:** with the owner's go-ahead, `git push -u origin main && git push origin 0.3.0`, then confirm with `gh release view 0.3.0` that the release carries `main.js`, `manifest.json`, and `styles.css`. If the workflow has not produced the release, `gh release create 0.3.0 main.js manifest.json styles.css` is the fallback — record which path was used as a deviation if the workflow failed.
+
+**Stop and ask if:** the audit finds any vault-specific string in a tracked file.
+
+## Phase 10 — Cut the work vault over to BRAT
+
+1. Back up first: run the plugin's own Back up now in the work vault, and copy `data.json` aside outside the vault.
+2. In the work vault repo, `git rm --cached` the plugin's code files (`main.js`, `styles.css`, `manifest.json`, `CHANGELOG.md`, `COMMUNITY-PLUGIN-INVESTIGATION.md`, `PLAN-PORTABLE-BOOTSTRAP.md`) and add them to `.gitignore` along with `versions.json` and `backups/`. **Keep `data.json` and `archive/*.md` tracked** — those are vault data and this vault's build record, and they belong with the vault, not with the plugin.
+3. Install via BRAT: add `<owner>/obsidian-work-dashboard` as a beta plugin and let it install over the existing folder. `data.json` survives, because BRAT only replaces the three build files.
+4. **Do not press Starting Point.** This is an existing install. Instead set, by hand in settings: dashboard note `20-29 Jira Tickets and Tracking/20 Logistics/20.02 TODO Work List.md`, archive note `20-29 Jira Tickets and Tracking/20 Logistics/20.05 Todo Archive 2026.md`, week layout `Monday to Friday`, and `archiveBaseYear` 2026 seeded directly into `data.json`'s settings so no reset flow runs.
+5. Commit: `chore: track work dashboard data only, install the plugin from its own repo`.
+
+**Verify (owner, in the work vault):** all five fences render. This Week still shows the `2026-11-30` week with its existing tasks and the "End of Sprint" note. The heatmap still shows both existing completion events and the saved Lime scheme with its two enabled tags. Tag a task, check it, and confirm the day lights up. Roll Week, confirm one correct archive entry in 20.05, then Undo Last Roll and confirm 20.05 is byte-identical to before the roll. `git status` shows only the intended files.
+
+**Stop and ask if:** any existing data is missing after the BRAT install, or BRAT refuses the repo — restore the pre-cutover backup before investigating further.
+
+## Phase 11 — Install into the art vault with the Monday-Sunday layout
+
+1. Install BRAT in `JP-Art-Vault`, then add the plugin as a beta plugin.
+2. Create two fresh notes for the plugin to own — a dashboard note and an archive note — rather than pointing it at `14.01 Daily Todo List.md`, which holds years of mixed prose, tables, and images. Confirm the two paths with the owner before creating them.
+3. Set the paths, choose **Monday to Sunday**, press Starting Point with today's date.
+4. Add the five fences to the two new notes.
+5. Optionally, with the owner's say-so, run the Phase 8 **dry run** against a copy of `14.01`'s `# Archive` section and report what it would convert. Do not write.
+6. No commit: the art vault is not a git repo. Record the install in the plan file's deviation log as a cross-phase note.
+
+**Verify (owner, in the art vault):** the 3/3/1 Monday-Sunday board renders with Sunday full-width. Add and tag a task on Sunday, check it, and confirm the heatmap lights Sunday. Roll Week once and confirm the archive entry's heading spans Monday through Sunday. `14.01` is unchanged.
+
+**Stop and ask if:** the owner would rather point the archive at `14.01` after all — that changes Phase 8's role from optional to load-bearing and needs a backup strategy for a note with no git history.
+
+## Phase 12 — Final verification and closeout
+
+1. Re-run the Phase 9 hygiene audit against the tip of the plugin repo and record the result.
+2. Confirm an update round trip end to end: make a trivial visible change in the plugin repo, bump the patch version, tag, release, then in the work vault let BRAT update and confirm the change appears **and** that `data.json`, the archive note, and the calendar events are all untouched. This is the "bug fix reaches every vault without touching data" requirement, verified rather than assumed.
+3. Confirm `git ls-files` in the plugin repo still contains no vault data after every phase.
+4. Copy the final plan to `~/.cursor/plan-archive/obsidian-work-dashboard/<YYYY-MM-DD>-community-plugin-and-week-layouts.md`. The plugin repo is the owner's own, so the plan **stays** at `docs/plans/` beside the code; it is not removed.
+5. State plainly which verifications are owner-confirmed and which remain unknown. Do not label anything observed that was not seen in this environment.
+
+**Commit:** `docs: record final verification for the 0.3.x release`.
+
+## Session chunking
+
+Three to four phases per session. Each session starts by reading `docs/plans/community-plugin-and-week-layouts.md` and re-verifying the repo state its first phase depends on, and ends by stating what is complete, what is uncommitted, and what comes next.
+
+- Session A: Phases 0-2 — scaffold, safety fixes, settings tab
+- Session B: Phases 3-5 — path changes, backups, Starting Point
+- Session C: Phases 6-8 — week layout data layer, board layouts, legacy import
+- Session D: Phases 9-10 — docs and release, work vault cutover
+- Session E: Phases 11-12 — art vault install, closeout

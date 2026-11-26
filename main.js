@@ -1,0 +1,3604 @@
+const { Plugin, Notice, Modal, MarkdownRenderer, MarkdownRenderChild } = require('obsidian');
+
+/**
+ * Work Dashboard
+ *
+ * Phase 1 scaffold: registers the four code block processors used by the
+ * dashboard (work-calendar, work-week, work-week-next, work-archive) with
+ * labeled placeholder renders. Real rendering lands in later phases.
+ *
+ * Phase 2 adds the data model (date math, serializer, importer) plus a
+ * dry-run command, which never writes to any note. It only reports whether
+ * parsing the live This Week / Next Week blocks and re-serializing them
+ * reproduces the original text byte for byte.
+ *
+ * Deviation (approved, see PLAN.md "Deviations" section): Obsidian's plugin
+ * loader does not resolve require('./lib/...') to sibling files from
+ * main.js, so all code lives in this single file instead of being split
+ * across lib/date-utils.js, lib/day-colors.js, lib/serializer.js, and
+ * lib/importer.js as originally written. require('obsidian') still works
+ * fine; only local relative requires are affected. The sections below are
+ * kept in the same order and with the same exported shapes those files had,
+ * to minimize the diff if this ever needs revisiting.
+ *
+ * See PLAN.md in this folder for the full execution plan.
+ */
+
+const WORK_LIST_PATH =
+	'20-29 Jira Tickets and Tracking/20 Logistics/20.02 TODO Work List.md';
+const ARCHIVE_PATH =
+	'20-29 Jira Tickets and Tracking/20 Logistics/20.05 Todo Archive 2026.md';
+// The archive note's own name pins it to 2026; a rolled week whose Monday
+// falls past this year cannot be filed under an existing month heading in
+// this note and instead gets a new "# <year>" section (see insertArchiveEntry).
+const ARCHIVE_NOTE_YEAR = 2026;
+const MONTH_NAMES = [
+	'January', 'February', 'March', 'April', 'May', 'June',
+	'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+// ---------------------------------------------------------------------------
+// date-utils: pure ISO-week date math. All calculations are done in UTC to
+// avoid local-timezone off-by-one errors at midnight.
+// ---------------------------------------------------------------------------
+
+function pad2(n) {
+	return String(n).padStart(2, '0');
+}
+
+/** Returns { isoYear, week } for a given Date, per the ISO 8601 definition. */
+function isoWeekInfo(date) {
+	const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+	const dayNum = (d.getUTCDay() + 6) % 7; // 0 = Monday
+	d.setUTCDate(d.getUTCDate() - dayNum + 3); // move to the Thursday of this week
+	const firstThursday = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
+	const firstThursdayDayNum = (firstThursday.getUTCDay() + 6) % 7;
+	firstThursday.setUTCDate(firstThursday.getUTCDate() - firstThursdayDayNum + 3);
+	const week = 1 + Math.round((d - firstThursday) / (7 * 24 * 3600 * 1000));
+	return { isoYear: d.getUTCFullYear(), week };
+}
+
+/** Number of ISO weeks (52 or 53) in a given ISO year. */
+function isoWeeksInYear(isoYear) {
+	const d28 = new Date(Date.UTC(isoYear, 11, 28)); // Dec 28 is always in the last ISO week
+	return isoWeekInfo(d28).week;
+}
+
+/** Monday (UTC midnight Date) of the given ISO week/year. */
+function mondayForIsoWeek(isoYear, week) {
+	const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+	const jan4DayNum = (jan4.getUTCDay() + 6) % 7;
+	const week1Monday = new Date(jan4);
+	week1Monday.setUTCDate(jan4.getUTCDate() - jan4DayNum);
+	const monday = new Date(week1Monday);
+	monday.setUTCDate(week1Monday.getUTCDate() + (week - 1) * 7);
+	return monday;
+}
+
+/** Adds `days` days to a UTC Date, returning a new Date. */
+function addDays(date, days) {
+	const d = new Date(date);
+	d.setUTCDate(d.getUTCDate() + days);
+	return d;
+}
+
+/** Formats a UTC Date as "MM.DD". */
+function formatMonthDay(date) {
+	return `${pad2(date.getUTCMonth() + 1)}.${pad2(date.getUTCDate())}`;
+}
+
+/** Formats a UTC Date as "YYYY-MM-DD". */
+function formatIsoDate(date) {
+	return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+}
+
+/** Parses a "YYYY-MM-DD" string into a UTC midnight Date. */
+function parseIsoDate(isoDateStr) {
+	const [y, m, d] = isoDateStr.split('-').map(Number);
+	return new Date(Date.UTC(y, m - 1, d));
+}
+
+/**
+ * Resolves the full Monday date (with year) from a header line's parsed
+ * parts: Monday's month/day, the ISO week number, and the weeks-in-year
+ * denominator. The header text alone never carries a year, so this searches
+ * a small window of candidate years around `anchorDate` and picks the one
+ * whose ISO week lands on the matching month/day and whose ISO year has the
+ * matching week count.
+ *
+ * Throws if no candidate year in the window resolves unambiguously.
+ */
+function resolveMonday(mm, dd, isoWeek, weeksDenom, anchorDate) {
+	const anchorYear = anchorDate.getUTCFullYear();
+	const candidates = [];
+	for (let y = anchorYear - 1; y <= anchorYear + 1; y++) {
+		const monday = mondayForIsoWeek(y, isoWeek);
+		if (monday.getUTCMonth() + 1 === mm && monday.getUTCDate() === dd) {
+			if (isoWeeksInYear(y) === weeksDenom) {
+				candidates.push(monday);
+			}
+		}
+	}
+	if (candidates.length === 1) return candidates[0];
+	if (candidates.length === 0) {
+		throw new Error(
+			`resolveMonday: no candidate year in [${anchorYear - 1}, ${anchorYear + 1}] produces Monday ${pad2(mm)}.${pad2(dd)} for ISO week ${isoWeek}/${weeksDenom}`
+		);
+	}
+	throw new Error(
+		`resolveMonday: ambiguous, ${candidates.length} candidate years matched for Monday ${pad2(mm)}.${pad2(dd)} week ${isoWeek}/${weeksDenom}`
+	);
+}
+
+// ---------------------------------------------------------------------------
+// day-colors: weekday order, names, and accent colors used by both markdown
+// and CSS.
+// ---------------------------------------------------------------------------
+
+const DAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri'];
+
+const DAY_INFO = {
+	mon: { name: 'Monday', color: '#9E843E' },
+	tue: { name: 'Tuesday', color: '#5E2222' },
+	wed: { name: 'Wednesday', color: '#2C4670' },
+	thu: { name: 'Thursday', color: '#325C32' },
+	fri: { name: 'Friday', color: '#573885' },
+};
+
+const NAME_TO_KEY = Object.fromEntries(Object.entries(DAY_INFO).map(([key, v]) => [v.name, key]));
+
+/**
+ * Tag color presets, sourced from the vault's own Highlightr palette
+ * (.obsidian/plugins/highlightr-plugin/data.json "highlighters"), so a new
+ * tag's color options line up with colors already used elsewhere in the
+ * vault instead of introducing an unrelated palette.
+ */
+const PRESET_TAG_COLORS = [
+	{ name: 'Yellow', color: '#9E843E' },
+	{ name: 'Red', color: '#5E2222' },
+	{ name: 'Blue', color: '#2C4670' },
+	{ name: 'Green', color: '#325C32' },
+	{ name: 'Purple', color: '#573885' },
+	{ name: 'Orange', color: '#A15A16' },
+];
+
+/** Builds the swatch list for the Create Tag modal: the Highlightr presets first, then any already-used tag colors not already covered, deduped by color. */
+function buildColorPresetList(existingTags) {
+	const seen = new Set();
+	const list = [];
+	for (const preset of PRESET_TAG_COLORS) {
+		if (seen.has(preset.color)) continue;
+		seen.add(preset.color);
+		list.push({ color: preset.color, label: preset.name });
+	}
+	for (const tag of existingTags || []) {
+		if (!tag.color || seen.has(tag.color)) continue;
+		seen.add(tag.color);
+		list.push({ color: tag.color, label: tag.name });
+	}
+	return list;
+}
+
+// ---------------------------------------------------------------------------
+// serializer: builds markdown week blocks from the data model.
+// ---------------------------------------------------------------------------
+
+function tagNameFor(tagId, tags) {
+	if (!tagId) return null;
+	const tag = (tags || []).find((t) => t.id === tagId);
+	return tag ? tag.name : null;
+}
+
+/** Fills a <select> with "+ Create Tag" and "— No tag —" pinned, then one option per tag. Shared by the Task Menu row and the Add Task modal. */
+function populateTagSelect(selectEl, tags, selectedTagId) {
+	selectEl.innerHTML = '';
+	const createOpt = document.createElement('option');
+	createOpt.value = '__create__';
+	createOpt.textContent = '+ Create Tag';
+	selectEl.appendChild(createOpt);
+
+	const noneOpt = document.createElement('option');
+	noneOpt.value = '';
+	noneOpt.textContent = '— No tag —';
+	selectEl.appendChild(noneOpt);
+
+	for (const tag of tags || []) {
+		const opt = document.createElement('option');
+		opt.value = tag.id;
+		opt.textContent = tag.name;
+		selectEl.appendChild(opt);
+	}
+	selectEl.value = selectedTagId || '';
+}
+
+/** Tints a tag <select> with the selected tag's color (left border + faint background), or clears the tint when no tag is selected. */
+function applyTagSelectColor(selectEl, tag) {
+	if (tag && tag.color) {
+		selectEl.style.borderLeft = `4px solid ${tag.color}`;
+		selectEl.style.backgroundColor = `${tag.color}26`;
+	} else {
+		selectEl.style.borderLeft = '';
+		selectEl.style.backgroundColor = '';
+	}
+}
+
+/** Builds "MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note, no leading dash. */
+function weekRangeLabel(week) {
+	const monday = parseIsoDate(week.monday);
+	const friday = addDays(monday, 4);
+	const { isoYear, week: isoWeek } = isoWeekInfo(monday);
+	const weeksDenom = isoWeeksInYear(isoYear);
+	const range = `${formatMonthDay(monday)} - ${formatMonthDay(friday)}`;
+	const label = `${range} (Week ${isoWeek}/${weeksDenom})`;
+	return week.note ? `${label} - ${week.note}` : label;
+}
+
+/** Builds "- MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note. */
+function serializeHeaderLine(week) {
+	return `- ${weekRangeLabel(week)}`;
+}
+
+/** Builds the day-marker line plus one line per item, tab-indented. */
+function serializeDayBlock(dayKey, items, tags) {
+	const info = DAY_INFO[dayKey];
+	if (!info) throw new Error(`serializeDayBlock: unknown day key "${dayKey}"`);
+	const lines = [`\t- <mark style="background: ${info.color};">${info.name}</mark>`];
+	for (const item of items || []) {
+		const tabs = '\t'.repeat(item.indent + 2);
+		const prefix = item.type === 'sub' ? `- [${item.done ? 'x' : ' '}] ` : '- ';
+		const tagName = tagNameFor(item.tagId, tags);
+		const tagSuffix = tagName ? ` (${tagName})` : '';
+		lines.push(`${tabs}${prefix}${item.text}${tagSuffix}`);
+	}
+	return lines.join('\n');
+}
+
+/** Builds the full header line + five day blocks for one week, newline-joined. */
+function serializeWeek(week, tags) {
+	const lines = [serializeHeaderLine(week)];
+	for (const dayKey of DAY_ORDER) {
+		lines.push(serializeDayBlock(dayKey, (week.days || {})[dayKey] || [], tags));
+	}
+	return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// importer: parses markdown week blocks back into the data model.
+// ---------------------------------------------------------------------------
+
+const HEADER_RE = /^- (\d{2})\.(\d{2}) - (\d{2})\.(\d{2}) \(Week (\d+)\/(\d+)\)(?: - (.+))?$/;
+const DAY_MARKER_RE = /^\t- <mark style="background: (#[0-9A-Fa-f]{6});">(\w+)<\/mark>$/;
+const ITEM_RE = /^(\t+)- (?:\[([ xXoO])\] (.*)|(.*))$/;
+
+let idCounter = 0;
+function nextId(prefix) {
+	idCounter += 1;
+	return `${prefix}${idCounter}`;
+}
+
+/**
+ * Parses one week block (header line followed by five day blocks, each line
+ * a separate array entry with no surrounding blank lines) into the week data
+ * model shape used by data.json. `anchorDate` disambiguates the header's
+ * year-less Monday against candidate years (see resolveMonday above).
+ *
+ * `tags` (existing tag list) is used only to recognize a trailing "(Name)"
+ * as a tag reference; unrecognized trailing parens are left as plain text.
+ */
+function importWeekBlock(lines, tags, anchorDate) {
+	if (!lines.length) throw new Error('importWeekBlock: empty block');
+
+	const headerMatch = lines[0].match(HEADER_RE);
+	if (!headerMatch) {
+		throw new Error(`importWeekBlock: header line did not match expected format: "${lines[0]}"`);
+	}
+	const [, mm, dd, , , weekStr, denomStr, note] = headerMatch;
+	const isoWeek = Number(weekStr);
+	const weeksDenom = Number(denomStr);
+	const monday = resolveMonday(Number(mm), Number(dd), isoWeek, weeksDenom, anchorDate);
+
+	const days = {};
+	let currentDayKey = null;
+
+	for (let i = 1; i < lines.length; i++) {
+		const line = lines[i];
+		const dayMatch = line.match(DAY_MARKER_RE);
+		if (dayMatch) {
+			const dayKey = NAME_TO_KEY[dayMatch[2]];
+			if (!dayKey) throw new Error(`importWeekBlock: unrecognized day name "${dayMatch[2]}" on line ${i}`);
+			currentDayKey = dayKey;
+			days[currentDayKey] = [];
+			continue;
+		}
+
+		if (currentDayKey === null) {
+			throw new Error(`importWeekBlock: item line found before any day marker: "${line}"`);
+		}
+
+		const itemMatch = line.match(ITEM_RE);
+		if (!itemMatch) {
+			throw new Error(`importWeekBlock: line ${i} did not match item format: "${line}"`);
+		}
+		const [, tabs, checkbox, checkedText, plainText] = itemMatch;
+		const indent = tabs.length - 2;
+		if (indent < 0) {
+			throw new Error(`importWeekBlock: item on line ${i} has indent below the main level: "${line}"`);
+		}
+
+		const isSub = checkbox !== undefined;
+		let text = isSub ? checkedText : plainText;
+
+		let tagId = null;
+		const tagMatch = text.match(/^(.*) \(([^()]+)\)$/);
+		if (tagMatch) {
+			const existingTag = (tags || []).find((t) => t.name === tagMatch[2]);
+			if (existingTag) {
+				text = tagMatch[1];
+				tagId = existingTag.id;
+			}
+		}
+
+		days[currentDayKey].push({
+			id: nextId('i'),
+			text,
+			type: isSub ? 'sub' : 'main',
+			indent,
+			...(isSub ? { done: checkbox.toLowerCase() === 'x' } : {}),
+			tagId,
+		});
+	}
+
+	return {
+		monday: formatIsoDate(monday),
+		note: note || '',
+		days,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// week skeleton: blank next-week template, matching the pre-existing 20.02
+// pattern (Meeting(s) + SCRUM, Todo + one empty subtask, Friday's variant).
+// Used both for first-run default data and by Roll Week (Phase 7) to build
+// the fresh next-week block.
+// ---------------------------------------------------------------------------
+
+function blankDayItems(dayKey) {
+	const meetingLabel = dayKey === 'fri' ? 'Meeting:' : 'Meeting(s):';
+	const meetingSub = dayKey === 'fri' ? '1. Teams SCRUM Update' : '12:30 -> SCRUM';
+	return [
+		{ id: nextId('i'), text: meetingLabel, type: 'main', indent: 0, tagId: null },
+		{ id: nextId('i'), text: meetingSub, type: 'sub', indent: 1, done: false, tagId: null },
+		{ id: nextId('i'), text: 'Todo:', type: 'main', indent: 0, tagId: null },
+		{ id: nextId('i'), text: '', type: 'sub', indent: 1, done: false, tagId: null },
+	];
+}
+
+/** Builds a blank week data object for `monday` (a UTC Date), optionally with a note. */
+function blankWeekSkeleton(monday, note) {
+	const days = {};
+	for (const dayKey of DAY_ORDER) days[dayKey] = blankDayItems(dayKey);
+	return { monday: formatIsoDate(monday), note: note || '', days };
+}
+
+// Bumped to 2 by the heatmap work: adds `completions`, `retiredTags`, and
+// `heatmap` to the data shape. `onload` tolerates a v1 file by filling the
+// missing keys (Object.assign over buildDefaultData already does this for
+// any key absent from the loaded file) and then stamping the version
+// forward; there is no separate migration function to maintain.
+const SCHEMA_VERSION = 2;
+
+/** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and view settings. */
+function buildDefaultData() {
+	const today = new Date();
+	const { isoYear, week } = isoWeekInfo(today);
+	const thisMonday = mondayForIsoWeek(isoYear, week);
+	const nextMonday = addDays(thisMonday, 7);
+	return {
+		schemaVersion: SCHEMA_VERSION,
+		imported: false,
+		tags: [],
+		events: {},
+		thisWeek: blankWeekSkeleton(thisMonday, ''),
+		nextWeek: blankWeekSkeleton(nextMonday, ''),
+		undo: null,
+		completions: [],
+		retiredTags: [],
+		heatmap: { enabledTagIds: null, colorScheme: 'lime' },
+		// `idsDeduped` is deliberately absent here. It guards the one-time
+		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
+		// loaded) only takes a default when `loaded` lacks the key — an
+		// existing v1 file on disk needs that scan to run at least once, so
+		// the default must not pre-seed it true and skip the scan. A truly
+		// fresh install still just pays for one trivial no-op scan before
+		// the flag is set, which is fine.
+	};
+}
+
+/** Today's date as "YYYY-MM-DD" in the local timezone (dates in data.json are also local-date, not UTC-shifted). */
+function todayIsoDateLocal() {
+	const now = new Date();
+	return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}
+
+// ---------------------------------------------------------------------------
+// archive entry builder (Roll Week): serializes a finished week into the
+// 20.05 heading shape and finds where to insert it. Kept pure (string in,
+// string out) so it is testable without touching the vault.
+// ---------------------------------------------------------------------------
+
+/** Builds "### Week N - MM.DD - MM.DD[ - note]", no weeks-in-year denominator (the archive heading format, distinct from the live week label). */
+function archiveWeekHeading(week) {
+	const monday = parseIsoDate(week.monday);
+	const friday = addDays(monday, 4);
+	const { week: isoWeek } = isoWeekInfo(monday);
+	const range = `${formatMonthDay(monday)} - ${formatMonthDay(friday)}`;
+	const base = `### Week ${isoWeek} - ${range}`;
+	return week.note ? `${base} - ${week.note}` : base;
+}
+
+/** Strips exactly one leading tab from every line, matching the archive's one-tab-shallower body convention (see PLAN.md Phase 3 deviation). */
+function deindentOneTab(text) {
+	return text
+		.split('\n')
+		.map((line) => (line.startsWith('\t') ? line.slice(1) : line))
+		.join('\n');
+}
+
+/** Builds the five de-indented day blocks (no header bullet; the archive heading line replaces it). */
+function serializeWeekBodyForArchive(week, tags) {
+	const lines = [];
+	for (const dayKey of DAY_ORDER) {
+		lines.push(serializeDayBlock(dayKey, (week.days || {})[dayKey] || [], tags));
+	}
+	return deindentOneTab(lines.join('\n'));
+}
+
+/** Builds the full "### Week ..." heading plus body for one archived week. */
+function buildArchiveEntry(week, tags) {
+	return `${archiveWeekHeading(week)}\n${serializeWeekBodyForArchive(week, tags)}`;
+}
+
+/**
+ * Inserts `week`'s archive entry into `noteText`, newest-first within its
+ * month. Returns { text, rollover }. `rollover` is true when the week's
+ * Monday falls after ARCHIVE_NOTE_YEAR, in which case the entry is filed
+ * under a trailing "# <year>" section instead of the month structure above,
+ * per the Phase 7 year-rollover rule.
+ */
+function insertArchiveEntry(noteText, week, tags) {
+	const monday = parseIsoDate(week.monday);
+	const year = monday.getUTCFullYear();
+	const monthName = MONTH_NAMES[monday.getUTCMonth()];
+	const entry = buildArchiveEntry(week, tags);
+	const rollover = year > ARCHIVE_NOTE_YEAR;
+
+	if (!rollover) {
+		const monthHeading = `\n## ${monthName}\n`;
+		const idx = noteText.indexOf(monthHeading);
+		if (idx !== -1) {
+			const insertAt = idx + monthHeading.length;
+			return { text: noteText.slice(0, insertAt) + entry + '\n' + noteText.slice(insertAt), rollover: false };
+		}
+		// No month heading yet: a freshly rolled week is always the newest
+		// entry in the note, so a new month heading goes at the very top of
+		// the month/week structure (right after the work-archive fence),
+		// ahead of every existing month.
+		const firstMonthIdx = noteText.indexOf('\n## ');
+		const insertPoint = firstMonthIdx === -1 ? noteText.length : firstMonthIdx;
+		const block = `\n## ${monthName}\n${entry}\n`;
+		return { text: noteText.slice(0, insertPoint) + block + noteText.slice(insertPoint), rollover: false };
+	}
+
+	const yearHeading = `\n# ${year}\n`;
+	const yearIdx = noteText.indexOf(yearHeading);
+	if (yearIdx !== -1) {
+		const afterYear = yearIdx + yearHeading.length;
+		const monthHeading = `\n## ${monthName}\n`;
+		const monthIdx = noteText.indexOf(monthHeading, afterYear);
+		if (monthIdx !== -1) {
+			const insertAt = monthIdx + monthHeading.length;
+			return { text: noteText.slice(0, insertAt) + entry + '\n' + noteText.slice(insertAt), rollover: true };
+		}
+		const block = `\n## ${monthName}\n${entry}\n`;
+		return { text: noteText.slice(0, afterYear) + block + noteText.slice(afterYear), rollover: true };
+	}
+	const block = `\n# ${year}\n\n## ${monthName}\n${entry}\n`;
+	return { text: `${noteText}\n${block}`, rollover: true };
+}
+
+// ---------------------------------------------------------------------------
+// board rendering: builds the 3-over-2 weekday card grid from a week's data.
+// Shared by work-week (This Week, with toolbar) and work-week-next (board
+// only). Checkbox clicks mutate the in-memory item and schedule a debounced
+// save; they never trigger a re-render of the board (see PLAN.md Phase 10).
+// ---------------------------------------------------------------------------
+
+const MARKDOWN_HINT_RE = /\[\[|\]\(|<mark|`|\*\*/;
+
+/** True if `text` contains markdown syntax expensive enough to need MarkdownRenderer. */
+function needsMarkdownRender(text) {
+	return MARKDOWN_HINT_RE.test(text || '');
+}
+
+/** Renders `text` into `el`: MarkdownRenderer only when markdown syntax is present, else plain textContent. */
+function renderItemText(el, text, plugin, ctx) {
+	if (needsMarkdownRender(text)) {
+		const child = new MarkdownRenderChild(el);
+		ctx.addChild(child);
+		MarkdownRenderer.render(plugin.app, text || '', el, WORK_LIST_PATH, child);
+	} else {
+		el.setText(text || '');
+	}
+}
+
+/**
+ * Renders a day's flat, indent-tagged item array as a nested <ul>, matching
+ * tab depth to list nesting. A stack of <ul> elements tracks the currently
+ * open list at each indent level; a stack of "last <li> seen at this level"
+ * supplies the parent to descend into when indent increases.
+ */
+function renderDayItems(rootUl, items, tags, plugin, ctx) {
+	const ulStack = [rootUl];
+	const liAtLevel = [];
+
+	for (const item of items || []) {
+		const level = Math.max(0, item.indent || 0);
+
+		while (ulStack.length > level + 1) ulStack.pop();
+		while (ulStack.length < level + 1) {
+			const parentLi = liAtLevel[ulStack.length - 1];
+			if (!parentLi) break; // malformed indent jump; render at current depth rather than throw
+			ulStack.push(parentLi.createEl('ul', { cls: 'work-item-list' }));
+		}
+
+		const ul = ulStack[ulStack.length - 1];
+		const li = ul.createEl('li', { cls: `work-item-row work-item-${item.type}` });
+		liAtLevel[ulStack.length - 1] = li;
+		liAtLevel.length = ulStack.length;
+
+		const row = li.createDiv({ cls: 'work-item-row-inner' });
+
+		if (item.type === 'sub') {
+			const checkbox = row.createEl('input', { cls: 'work-item-checkbox' });
+			checkbox.type = 'checkbox';
+			checkbox.checked = !!item.done;
+			li.toggleClass('is-done', !!item.done);
+			checkbox.addEventListener('change', () => {
+				item.done = checkbox.checked;
+				li.toggleClass('is-done', item.done);
+				if (item.done) {
+					plugin.recordCompletion(item);
+					plugin.notifyCompletionChange(Date.now());
+				} else {
+					const removedTs = plugin.removeCompletion(item);
+					plugin.notifyCompletionChange(removedTs != null ? removedTs : Date.now());
+				}
+				plugin.scheduleSave();
+			});
+		}
+
+		const textEl = row.createSpan({ cls: 'work-item-text' });
+		renderItemText(textEl, item.text, plugin, ctx);
+
+		const tagName = tagNameFor(item.tagId, tags);
+		if (tagName) {
+			const tag = (tags || []).find((t) => t.id === item.tagId);
+			const chip = row.createSpan({ cls: 'work-item-tag-chip' });
+			chip.setText(tagName);
+			if (tag && tag.color) chip.style.backgroundColor = tag.color;
+		}
+	}
+}
+
+/** Renders one weekday card: colored accent, today ring, and the nested item list. */
+function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
+	const info = DAY_INFO[dayKey];
+	const dayIndex = DAY_ORDER.indexOf(dayKey);
+	const monday = parseIsoDate(week.monday);
+	const cardDate = addDays(monday, dayIndex);
+
+	const card = boardEl.createDiv({ cls: 'work-day-card' });
+	card.style.borderLeftColor = info.color;
+	if (formatIsoDate(cardDate) === todayIsoDateLocal()) {
+		card.addClass('is-today');
+	}
+
+	const header = card.createDiv({ cls: 'work-day-card-header' });
+	header.setText(`${info.name} ${formatMonthDay(cardDate)}`);
+
+	const list = card.createEl('ul', { cls: 'work-item-list work-item-list-root' });
+	renderDayItems(list, (week.days || {})[dayKey] || [], plugin.data.tags, plugin, ctx);
+	return card;
+}
+
+/**
+ * Renders the 3-over-2 weekday grid for `week` into `containerEl`: Mon/Tue/Wed
+ * as three even columns on top, Thu/Fri stretched to two even columns below
+ * so the second row fills the same width with no empty gap.
+ */
+function renderWeekBoard(containerEl, week, plugin, ctx) {
+	const board = containerEl.createDiv({ cls: 'work-week-board' });
+	const topRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-top' });
+	const bottomRow = board.createDiv({ cls: 'work-week-board-row work-week-board-row-bottom' });
+	for (const dayKey of DAY_ORDER.slice(0, 3)) {
+		renderDayCard(topRow, week, dayKey, plugin, ctx);
+	}
+	for (const dayKey of DAY_ORDER.slice(3)) {
+		renderDayCard(bottomRow, week, dayKey, plugin, ctx);
+	}
+	return board;
+}
+
+// ---------------------------------------------------------------------------
+// task menu: structural editing for both in-flight weeks. All editing lives
+// here, not in the board, so the board stays read-and-check only (Live
+// Preview cannot host interactive structural edits, only this modal can).
+// ---------------------------------------------------------------------------
+
+/** Finds the contiguous run [startIndex, endIndex) that belongs to the item at startIndex: itself plus every following item with a strictly deeper indent. */
+function chunkRange(items, startIndex) {
+	const baseIndent = items[startIndex].indent;
+	let end = startIndex + 1;
+	while (end < items.length && items[end].indent > baseIndent) end++;
+	return end;
+}
+
+/** Splices a contiguous chunk out of `sourceItems` and into `targetItems` at `targetIndex`, correcting for the same-array shift when moving forward. */
+function moveChunk(sourceItems, startIndex, endIndex, targetItems, targetIndex) {
+	const chunk = sourceItems.splice(startIndex, endIndex - startIndex);
+	let insertAt = targetIndex;
+	if (sourceItems === targetItems && startIndex < targetIndex) {
+		insertAt -= chunk.length;
+	}
+	insertAt = Math.max(0, Math.min(insertAt, targetItems.length));
+	targetItems.splice(insertAt, 0, ...chunk);
+	return chunk;
+}
+
+/**
+ * Small modal for naming and coloring a new tag. Color presets are the
+ * vault's own Highlightr palette plus any already-used tag colors, so new
+ * tags visually line up with colors already in use. Calls
+ * onSubmit({ name, color }) once, or nothing if cancelled.
+ */
+class CreateTagModal extends Modal {
+	constructor(app, existingTags, onSubmit) {
+		super(app);
+		this.existingTags = existingTags;
+		this.onSubmit = onSubmit;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Create Tag');
+		const { contentEl } = this;
+
+		const nameRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		nameRow.createEl('label', { text: 'Name' });
+		const nameInput = nameRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		nameInput.focus();
+
+		const colorRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		colorRow.createEl('label', { text: 'Color' });
+		const colorInput = colorRow.createEl('input', { type: 'color' });
+
+		const presets = buildColorPresetList(this.existingTags);
+		colorInput.value = presets.length ? presets[0].color : '#5E2222';
+
+		const presetsRow = contentEl.createDiv({ cls: 'work-tm-color-presets' });
+		const swatchEls = [];
+		const syncSelection = () => {
+			const current = colorInput.value.toLowerCase();
+			swatchEls.forEach((el, i) => el.toggleClass('is-selected', presets[i].color.toLowerCase() === current));
+		};
+		presets.forEach((preset) => {
+			const swatch = presetsRow.createEl('button', {
+				cls: 'work-tm-color-swatch',
+				attr: { type: 'button', title: preset.label },
+			});
+			swatch.style.backgroundColor = preset.color;
+			swatch.addEventListener('click', () => {
+				colorInput.value = preset.color;
+				syncSelection();
+			});
+			swatchEls.push(swatch);
+		});
+		syncSelection();
+		colorInput.addEventListener('input', syncSelection);
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const createBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Create' });
+		const submit = () => {
+			const name = nameInput.value.trim();
+			if (!name) {
+				new Notice('[work-dashboard] tag name cannot be empty');
+				return;
+			}
+			this.onSubmit({ name, color: colorInput.value });
+			this.close();
+		};
+		createBtn.addEventListener('click', submit);
+		nameInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') submit();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/** Small modal for adding a new task to a specific day: title, Main (bullet) or Subtask (checkbox), and an optional tag, including Create Tag inline. */
+class AddTaskModal extends Modal {
+	constructor(app, plugin, onSubmit) {
+		super(app);
+		this.plugin = plugin;
+		this.onSubmit = onSubmit;
+		this.selectedTagId = null;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Add Task');
+		const { contentEl } = this;
+
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		titleRow.createEl('label', { text: 'Title' });
+		const titleInput = titleRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		titleInput.focus();
+
+		const typeRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		typeRow.createEl('label', { text: 'Type' });
+		const typeSelect = typeRow.createEl('select', { cls: 'work-tm-select' });
+		typeSelect.createEl('option', { value: 'main', text: 'Main task (bullet)' });
+		typeSelect.createEl('option', { value: 'sub', text: 'Subtask (checkbox)' });
+
+		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		tagRow.createEl('label', { text: 'Tag' });
+		const tagSelect = tagRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
+		const refreshTagSelect = () => {
+			populateTagSelect(tagSelect, this.plugin.data.tags, this.selectedTagId);
+			const tag = (this.plugin.data.tags || []).find((t) => t.id === this.selectedTagId);
+			applyTagSelectColor(tagSelect, tag);
+		};
+		refreshTagSelect();
+		tagSelect.addEventListener('change', () => {
+			if (tagSelect.value === '__create__') {
+				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
+					const tag = { id: nextId('t'), name, color };
+					this.plugin.data.tags.push(tag);
+					this.plugin.scheduleSave();
+					this.selectedTagId = tag.id;
+					refreshTagSelect();
+				}).open();
+				tagSelect.value = this.selectedTagId || '';
+				return;
+			}
+			this.selectedTagId = tagSelect.value || null;
+			refreshTagSelect();
+		});
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const addBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Add' });
+		const submit = () => {
+			const text = titleInput.value.trim();
+			if (!text) {
+				new Notice('[work-dashboard] task title cannot be empty');
+				return;
+			}
+			this.onSubmit({ text, type: typeSelect.value, tagId: this.selectedTagId });
+			this.close();
+		};
+		addBtn.addEventListener('click', submit);
+		titleInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') submit();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class TaskMenuModal extends Modal {
+	constructor(app, plugin) {
+		super(app);
+		this.plugin = plugin;
+		this.dragState = null; // { items, startIndex, endIndex }
+	}
+
+	onOpen() {
+		this.titleEl.setText('Task Menu');
+		this.modalEl.addClass('work-tm-modal');
+		this.contentEl.addClass('work-tm-content');
+		this.render();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		this.plugin.flushSave();
+		this.plugin.refreshWorkListViews();
+	}
+
+	/**
+	 * Rebuilds the modal's content from scratch. Called on open, and again
+	 * after any change that needs to show up in more than one place at once
+	 * (a new tag appearing in every day's dropdown and in the tag manager, or
+	 * a deleted tag disappearing from every row that referenced it).
+	 */
+	render() {
+		const { contentEl } = this;
+		contentEl.empty();
+
+		// Maps each day's live items array to its current <ul>, so a cross-day
+		// drop can re-render the source day's list even though the drop handler
+		// only has direct access to the target day's `listEl`.
+		this.dayListRegistry = [];
+
+		this.renderTagManager(contentEl);
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			this.renderWeekSection(contentEl, weekKey);
+		}
+	}
+
+	/** Lists every saved tag with its color swatch and a delete button; deleting clears that tag off every task that referenced it. */
+	renderTagManager(parentEl) {
+		const section = parentEl.createDiv({ cls: 'work-tm-tag-manager' });
+		section.createEl('h3', { text: 'Tags' });
+
+		const tags = this.plugin.data.tags || [];
+		if (!tags.length) {
+			section.createEl('p', {
+				cls: 'work-tm-tag-manager-empty',
+				text: 'No tags yet. Create one from any task row or Add Task.',
+			});
+			return;
+		}
+
+		const list = section.createDiv({ cls: 'work-tm-tag-manager-list' });
+		for (const tag of tags) {
+			const row = list.createDiv({ cls: 'work-tm-tag-manager-row' });
+			const swatch = row.createDiv({ cls: 'work-tm-tag-swatch' });
+			swatch.style.backgroundColor = tag.color;
+			row.createSpan({ cls: 'work-tm-tag-manager-name', text: tag.name });
+			const deleteBtn = row.createEl('button', {
+				cls: 'work-btn work-btn-ghost work-tm-delete-btn',
+				text: '✕',
+				attr: { title: `Delete tag "${tag.name}"` },
+			});
+			deleteBtn.addEventListener('click', () => {
+				this.plugin.deleteTag(tag.id);
+				this.render();
+			});
+		}
+	}
+
+	renderWeekSection(parentEl, weekKey) {
+		const week = this.plugin.data[weekKey];
+		const section = parentEl.createDiv({ cls: 'work-tm-week-section' });
+		section.createEl('h3', { text: weekKey === 'thisWeek' ? 'This Week' : 'Next Week' });
+
+		const noteRow = section.createDiv({ cls: 'work-tm-field-row' });
+		noteRow.createEl('label', { text: 'Week note' });
+		const noteInput = noteRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		noteInput.value = week.note || '';
+		noteInput.addEventListener('input', () => {
+			week.note = noteInput.value;
+			this.plugin.scheduleSave();
+		});
+
+		const daysWrap = section.createDiv({ cls: 'work-tm-days' });
+		for (const dayKey of DAY_ORDER) {
+			this.renderDaySection(daysWrap, weekKey, week, dayKey);
+		}
+	}
+
+	renderDaySection(parentEl, weekKey, week, dayKey) {
+		const info = DAY_INFO[dayKey];
+		const dayEl = parentEl.createDiv({ cls: 'work-tm-day' });
+		dayEl.style.borderTopColor = info.color;
+
+		const header = dayEl.createDiv({ cls: 'work-tm-day-header' });
+		header.createSpan({ text: info.name });
+		const addBtn = header.createEl('button', { cls: 'work-btn work-btn-ghost work-tm-add-btn', text: '+ Add Task' });
+
+		const list = dayEl.createEl('ul', { cls: 'work-tm-list' });
+		if (!week.days[dayKey]) week.days[dayKey] = [];
+		this.dayListRegistry.push({ items: week.days[dayKey], listEl: list });
+		this.renderDayList(list, week.days[dayKey]);
+
+		addBtn.addEventListener('click', () => {
+			new AddTaskModal(this.app, this.plugin, ({ text, type, tagId }) => {
+				const items = week.days[dayKey];
+				let indent = 0;
+				if (type === 'sub') {
+					let nearestMain = null;
+					for (let i = items.length - 1; i >= 0; i--) {
+						if (items[i].type === 'main') {
+							nearestMain = items[i];
+							break;
+						}
+					}
+					indent = nearestMain ? nearestMain.indent + 1 : 1;
+				}
+				const item = { id: nextId('i'), text, type, indent, tagId: tagId || null };
+				if (type === 'sub') item.done = false;
+				items.push(item);
+				// A brand-new item is never done yet, so this is a no-op today;
+				// it exists so the tag-sync rule stays wired at every place an
+				// item's tagId is assigned, not just the edit-row dropdown.
+				this.plugin.syncCompletionTag(item, item.tagId);
+				this.plugin.scheduleSave();
+				// Full rebuild, not just this day's list: a tag created from
+				// Add Task must also show up in every other day's dropdown and
+				// in the tag manager above.
+				this.render();
+			}).open();
+		});
+	}
+
+	/** Rebuilds a day's row list from scratch. Used for structural changes (add/delete/drag), not for text edits or indent changes. */
+	renderDayList(listEl, items) {
+		listEl.empty();
+		items.forEach((item, index) => {
+			const li = this.buildTaskRow(listEl, items, item, index);
+			listEl.appendChild(li);
+		});
+		this.attachListDropZone(listEl, items);
+	}
+
+	buildTaskRow(listEl, items, item, index) {
+		const li = document.createElement('li');
+		li.className = `work-tm-row work-tm-row-${item.type}`;
+		li.style.paddingLeft = `${item.indent * 1.2}em`;
+		li.dataset.itemId = item.id;
+
+		const handleEl = document.createElement('span');
+		handleEl.className = 'work-tm-drag-handle';
+		handleEl.textContent = '⠿';
+		handleEl.draggable = true;
+		li.appendChild(handleEl);
+
+		const textInput = document.createElement('input');
+		textInput.type = 'text';
+		textInput.className = 'work-tm-text-input work-tm-row-text';
+		textInput.value = item.text;
+		textInput.addEventListener('input', () => {
+			item.text = textInput.value;
+			this.plugin.scheduleSave();
+		});
+		textInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Tab') {
+				e.preventDefault();
+				const prevIndent = index > 0 ? items[index - 1].indent : 0;
+				if (e.shiftKey) {
+					item.indent = Math.max(0, item.indent - 1);
+				} else {
+					item.indent = Math.min(item.indent + 1, prevIndent + 1);
+				}
+				li.style.paddingLeft = `${item.indent * 1.2}em`;
+				this.plugin.scheduleSave();
+			}
+		});
+		li.appendChild(textInput);
+
+		const tagSelect = document.createElement('select');
+		tagSelect.className = 'work-tm-select work-tm-tag-select';
+		populateTagSelect(tagSelect, this.plugin.data.tags, item.tagId);
+		applyTagSelectColor(tagSelect, (this.plugin.data.tags || []).find((t) => t.id === item.tagId));
+		tagSelect.addEventListener('change', () => {
+			if (tagSelect.value === '__create__') {
+				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
+					const tag = { id: nextId('t'), name, color };
+					this.plugin.data.tags.push(tag);
+					this.plugin.scheduleSave();
+					item.tagId = tag.id;
+					this.plugin.syncCompletionTag(item, item.tagId);
+					// Full rebuild so the new tag also appears in every other
+					// row's dropdown and in the tag manager above.
+					this.render();
+				}).open();
+				tagSelect.value = item.tagId || '';
+				return;
+			}
+			item.tagId = tagSelect.value || null;
+			applyTagSelectColor(tagSelect, (this.plugin.data.tags || []).find((t) => t.id === item.tagId));
+			this.plugin.syncCompletionTag(item, item.tagId);
+			this.plugin.scheduleSave();
+		});
+		li.appendChild(tagSelect);
+
+		const deleteBtn = document.createElement('button');
+		deleteBtn.className = 'work-btn work-btn-ghost work-tm-delete-btn';
+		deleteBtn.textContent = '✕';
+		deleteBtn.addEventListener('click', () => {
+			const start = items.indexOf(item);
+			if (start === -1) return;
+			const end = chunkRange(items, start);
+			items.splice(start, end - start);
+			this.plugin.scheduleSave();
+			this.renderDayList(listEl, items);
+		});
+		li.appendChild(deleteBtn);
+
+		this.attachDrag(li, handleEl, items, item);
+		return li;
+	}
+
+	attachDrag(li, handleEl, items, item) {
+		handleEl.addEventListener('dragstart', (e) => {
+			const start = items.indexOf(item);
+			if (start === -1) return;
+			const end = chunkRange(items, start);
+			this.dragState = { items, startIndex: start, endIndex: end };
+			e.dataTransfer.effectAllowed = 'move';
+			try {
+				e.dataTransfer.setDragImage(li, 10, 10);
+			} catch (_err) {
+				// setDragImage can throw in some embedded contexts; dragging still works without a custom image.
+			}
+			li.addClass('is-dragging');
+		});
+		handleEl.addEventListener('dragend', () => {
+			li.removeClass('is-dragging');
+			this.clearDropIndicator();
+			this.dragState = null;
+		});
+		li.addEventListener('dragover', (e) => {
+			if (!this.dragState) return;
+			e.preventDefault();
+			const rect = li.getBoundingClientRect();
+			const before = e.clientY - rect.top < rect.height / 2;
+			this.showDropIndicator(li, before);
+		});
+	}
+
+	attachListDropZone(listEl, items) {
+		listEl.addEventListener('dragover', (e) => {
+			if (this.dragState) e.preventDefault();
+		});
+		listEl.addEventListener('drop', (e) => {
+			if (!this.dragState) return;
+			e.preventDefault();
+			const { items: sourceItems, startIndex, endIndex } = this.dragState;
+			const targetLi = e.target.closest ? e.target.closest('li.work-tm-row') : null;
+			let targetIndex = items.length;
+			if (targetLi && targetLi.parentElement === listEl) {
+				const rect = targetLi.getBoundingClientRect();
+				const before = e.clientY - rect.top < rect.height / 2;
+				const rawIndex = Array.from(listEl.children).indexOf(targetLi);
+				targetIndex = before ? rawIndex : rawIndex + 1;
+			}
+			moveChunk(sourceItems, startIndex, endIndex, items, targetIndex);
+			this.plugin.scheduleSave();
+			this.clearDropIndicator();
+			this.dragState = null;
+			this.renderDayList(listEl, items);
+			// If the drag crossed into a different day's list, that source list is now stale; re-render it too.
+			if (sourceItems !== items) {
+				const sourceEntry = this.dayListRegistry.find((entry) => entry.items === sourceItems);
+				if (sourceEntry) this.renderDayList(sourceEntry.listEl, sourceItems);
+			}
+		});
+	}
+
+	showDropIndicator(li, before) {
+		this.clearDropIndicator();
+		li.addClass(before ? 'work-tm-drop-before' : 'work-tm-drop-after');
+	}
+
+	clearDropIndicator() {
+		this.contentEl.querySelectorAll('.work-tm-drop-before, .work-tm-drop-after').forEach((el) => {
+			el.classList.remove('work-tm-drop-before', 'work-tm-drop-after');
+		});
+	}
+}
+
+/** Names the week being archived and the week being created, before Roll Week touches anything. */
+class RollWeekConfirmModal extends Modal {
+	constructor(app, plugin) {
+		super(app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Roll Week');
+		const { contentEl } = this;
+
+		const archivingLabel = weekRangeLabel(this.plugin.data.thisWeek);
+		const promotedLabel = weekRangeLabel(this.plugin.data.nextWeek);
+		const creatingMonday = addDays(parseIsoDate(this.plugin.data.nextWeek.monday), 7);
+		const creatingLabel = weekRangeLabel({ monday: formatIsoDate(creatingMonday), note: '' });
+
+		contentEl.createEl('p', {
+			text: `Archive "${archivingLabel}" into 20.05, promote "${promotedLabel}" to This Week, and create a new Next Week: "${creatingLabel}".`,
+		});
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const confirmBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Confirm' });
+		confirmBtn.addEventListener('click', () => {
+			this.close();
+			this.plugin.performRollWeek();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// calendar widget and event modal (Phase 8): Sunday-start month grid with
+// date-keyed events in data.json. Current month/year is view state only,
+// kept in a closure `state` object owned by the render call below, not
+// persisted; events themselves live in `this.data.events`.
+// ---------------------------------------------------------------------------
+
+const WEEKDAY_SHORT_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MAX_VISIBLE_CHIPS = 3;
+
+/** "YYYY-MM-DD" for a local Date, matching todayIsoDateLocal's convention (events are keyed by local date, not UTC-shifted). */
+function isoDateLocal(date) {
+	return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/** Builds a fixed 42-cell (6x7) Sunday-start grid of local Dates spanning `month`, so every month renders the same cell count and row height. */
+function getMonthMatrix(year, month) {
+	const first = new Date(year, month, 1);
+	const startOffset = first.getDay(); // Sunday = 0, matches Date#getDay() directly
+	const start = new Date(year, month, 1 - startOffset);
+	const days = [];
+	for (let i = 0; i < 42; i++) {
+		days.push(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
+	}
+	return days;
+}
+
+/** "Monday, November 30, 2026" from a "YYYY-MM-DD" key, for the event modal's date label. */
+function formatDisplayDate(dateKey) {
+	const [y, m, d] = dateKey.split('-').map(Number);
+	const date = new Date(y, m - 1, d);
+	return `${WEEKDAY_FULL_NAMES[date.getDay()]}, ${MONTH_NAMES[date.getMonth()]} ${date.getDate()}, ${y}`;
+}
+
+/** Add/edit modal for one event. Title is required; Description is free text. Shows Delete only when editing. Calls `onSaved()` after any save or delete, or nothing on cancel. */
+class EventModal extends Modal {
+	constructor(app, plugin, dateKey, existingEvent, onSaved) {
+		super(app);
+		this.plugin = plugin;
+		this.dateKey = dateKey;
+		this.existingEvent = existingEvent;
+		this.onSaved = onSaved;
+	}
+
+	onOpen() {
+		this.titleEl.setText(this.existingEvent ? 'Edit Event' : 'Add Event');
+		const { contentEl } = this;
+
+		contentEl.createEl('p', { cls: 'work-calendar-modal-date', text: formatDisplayDate(this.dateKey) });
+
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		titleRow.createEl('label', { text: 'Title' });
+		const titleInput = titleRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		titleInput.value = this.existingEvent ? this.existingEvent.title : '';
+		titleInput.focus();
+
+		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		descRow.createEl('label', { text: 'Description' });
+		const descInput = descRow.createEl('textarea', { cls: 'work-tm-text-input work-calendar-desc-input' });
+		descInput.value = this.existingEvent ? this.existingEvent.description || '' : '';
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		if (this.existingEvent) {
+			const deleteBtn = actions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Delete' });
+			deleteBtn.addEventListener('click', () => {
+				this.plugin.deleteEvent(this.dateKey, this.existingEvent.id);
+				this.close();
+				if (this.onSaved) this.onSaved();
+			});
+		}
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const saveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Save' });
+		const submit = () => {
+			const title = titleInput.value.trim();
+			if (!title) {
+				new Notice('[work-dashboard] event title cannot be empty');
+				return;
+			}
+			if (this.existingEvent) {
+				this.plugin.updateEvent(this.dateKey, this.existingEvent.id, title, descInput.value);
+			} else {
+				this.plugin.addEvent(this.dateKey, title, descInput.value);
+			}
+			this.close();
+			if (this.onSaved) this.onSaved();
+		};
+		saveBtn.addEventListener('click', submit);
+		titleInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') submit();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/** Lists every event on one day, each row opening EventModal to edit; backs the chip grid's "+N more" overflow. Calls `onChanged()` after any edit so the calling calendar cell can re-render its chips. */
+class DayEventsModal extends Modal {
+	constructor(app, plugin, dateKey, onChanged) {
+		super(app);
+		this.plugin = plugin;
+		this.dateKey = dateKey;
+		this.onChanged = onChanged;
+	}
+
+	onOpen() {
+		this.titleEl.setText(formatDisplayDate(this.dateKey));
+		this.render();
+	}
+
+	render() {
+		const { contentEl } = this;
+		contentEl.empty();
+
+		const events = (this.plugin.data.events || {})[this.dateKey] || [];
+		const list = contentEl.createDiv({ cls: 'work-calendar-day-list' });
+		for (const ev of events) {
+			const row = list.createDiv({ cls: 'work-calendar-day-list-row' });
+			row.setText(ev.title);
+			row.addEventListener('click', () => {
+				new EventModal(this.app, this.plugin, this.dateKey, ev, () => {
+					this.render();
+					if (this.onChanged) this.onChanged();
+				}).open();
+			});
+		}
+
+		const addBtn = contentEl.createEl('button', { cls: 'work-btn', text: '+ Add Event' });
+		addBtn.addEventListener('click', () => {
+			new EventModal(this.app, this.plugin, this.dateKey, null, () => {
+				this.render();
+				if (this.onChanged) this.onChanged();
+			}).open();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// archive navigator (Phase 9): month chips plus a per-week progress list,
+// built entirely from parsing 20.05's own headings and checkbox lines so
+// there is no duplicated state to drift from the archive's real content.
+// Cached against the file's mtime, so re-renders between edits are free.
+// ---------------------------------------------------------------------------
+
+const MONTH_HEADING_RE = new RegExp(`^## (${MONTH_NAMES.join('|')})$`);
+const WEEK_HEADING_RE = /^### (Week \d+ - \d{2}\.\d{2} - \d{2}\.\d{2}(?: - .+)?)$/;
+const YEAR_HEADING_RE = /^# (\d{4})$/;
+const ANY_HEADING_RE = /^#{1,3} /;
+const CHECKBOX_RE = /^\s*- \[([ xX])\]/;
+
+/**
+ * Parses an archive note's full text into `{ months: [{ name, year, weeks: [{ heading, done, total }] }] }`.
+ * Months and weeks stay in document order (newest first, per Phase 3/7's
+ * insertion convention). A week's done/total counts every `- [ ]` / `- [x]`
+ * line between its heading and the next heading of level 1-3.
+ *
+ * `year` matters because week headings carry only `MM.DD` (no year, see the
+ * data model notes): the current calendar year starts at `baseYear` (the
+ * archive note's own year) and switches at each `# <year>` rollover heading
+ * (`insertArchiveEntry`'s Phase 7 convention), so a month section's weeks
+ * are correctly attributed to the year they were actually archived under —
+ * which is what lets a heatmap day click (`findArchiveWeekHeading`) tell a
+ * real archived week apart from an unarchived future day that merely
+ * shares the same `MM.DD`.
+ */
+function parseArchiveStructure(text, baseYear) {
+	const lines = text.split('\n');
+	const months = [];
+	let currentMonth = null;
+	let currentWeek = null;
+	let currentYear = baseYear;
+
+	for (const line of lines) {
+		const yearMatch = line.match(YEAR_HEADING_RE);
+		if (yearMatch) {
+			currentYear = Number(yearMatch[1]);
+			currentWeek = null;
+			continue;
+		}
+		const monthMatch = line.match(MONTH_HEADING_RE);
+		if (monthMatch) {
+			currentMonth = { name: monthMatch[1], year: currentYear, weeks: [] };
+			months.push(currentMonth);
+			currentWeek = null;
+			continue;
+		}
+		const weekMatch = line.match(WEEK_HEADING_RE);
+		if (weekMatch) {
+			if (!currentMonth) continue; // malformed: a week heading with no month heading above it
+			currentWeek = { heading: weekMatch[1], done: 0, total: 0 };
+			currentMonth.weeks.push(currentWeek);
+			continue;
+		}
+		if (ANY_HEADING_RE.test(line)) {
+			// Any other heading level 1-3 (the note's own "# Todo Archive
+			// History") ends the current week's checkbox scan without
+			// starting a new month group. A year-rollover "# <year>" is
+			// handled above and never reaches here.
+			currentWeek = null;
+			continue;
+		}
+		if (currentWeek) {
+			const cbMatch = line.match(CHECKBOX_RE);
+			if (cbMatch) {
+				currentWeek.total += 1;
+				if (cbMatch[1].toLowerCase() === 'x') currentWeek.done += 1;
+			}
+		}
+	}
+	return { months };
+}
+
+// ---------------------------------------------------------------------------
+// heatmap data (Phase 1): pure bucketing helpers over the completion event
+// log. All date/hour math goes through `estParts`, formatting every
+// timestamp in America/New_York, so the heatmap's axis stays EST/EDT
+// regardless of the machine's local timezone or travel. No markdown is
+// involved; every count below comes from `data.completions`.
+// ---------------------------------------------------------------------------
+
+/** `{ year, month (1-indexed), day, hour (0-23) }` for epoch-ms `ts`, in America/New_York. */
+function estParts(ts) {
+	const parts = new Intl.DateTimeFormat('en-US', {
+		timeZone: 'America/New_York',
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		hour12: false,
+	}).formatToParts(new Date(ts));
+	const get = (type) => parts.find((p) => p.type === type).value;
+	let hour = Number(get('hour'));
+	if (hour === 24) hour = 0; // some ICU builds report midnight as "24" under hour12: false
+	return { year: Number(get('year')), month: Number(get('month')), day: Number(get('day')), hour };
+}
+
+/** "YYYY-MM-DD" EST calendar-day key for epoch-ms `ts` — the heatmap grid's per-cell bucket key. */
+function estDateKey(ts) {
+	const { year, month, day } = estParts(ts);
+	return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+/**
+ * Buckets `completions` by EST calendar day, counting only events whose
+ * `tagId` is in `tagSet` (a `Set` of ids), or every event if `tagSet` is
+ * `null` (meaning "all tags enabled"). `range`, if given, is `{ start, end }`
+ * inclusive epoch-ms bounds. Returns `Map<"YYYY-MM-DD", Map<tagId, count>>`
+ * so the grid, hover tooltip, and stats line can all share one pass: a
+ * day's total is the sum of its inner map's values.
+ */
+function bucketByDay(completions, tagSet, range) {
+	const result = new Map();
+	for (const ev of completions || []) {
+		if (range && (ev.ts < range.start || ev.ts > range.end)) continue;
+		if (tagSet && !tagSet.has(ev.tagId)) continue;
+		const key = estDateKey(ev.ts);
+		if (!result.has(key)) result.set(key, new Map());
+		const perTag = result.get(key);
+		perTag.set(ev.tagId, (perTag.get(ev.tagId) || 0) + 1);
+	}
+	return result;
+}
+
+/**
+ * Buckets `completions` by EST hour-of-day (0-23), same `tagSet`/`range`
+ * filtering as `bucketByDay`. Returns `Map<tagId, Map<hour, count>>` — one
+ * series per tag, feeding the Phase 10 line graph directly.
+ */
+function bucketByHour(completions, tagSet, range) {
+	const result = new Map();
+	for (const ev of completions || []) {
+		if (range && (ev.ts < range.start || ev.ts > range.end)) continue;
+		if (tagSet && !tagSet.has(ev.tagId)) continue;
+		const hour = estParts(ev.ts).hour;
+		if (!result.has(ev.tagId)) result.set(ev.tagId, new Map());
+		const perHour = result.get(ev.tagId);
+		perHour.set(hour, (perHour.get(hour) || 0) + 1);
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------
+// heatmap widget (Phase 2): fence registration, header chrome, and the view
+// switching rules. `state` is `{ view: 'week' | 'month' | 'year', cursor:
+// Date, mode: 'grid' | 'graph' }`, owned by a render closure exactly like
+// `renderCalendarWidget`'s `{ year, month }` — not persisted, matching the
+// plan's "settings persist, navigation does not" rule. All date math here
+// is local-time (the cursor is a plain `new Date()`, and "today" checks
+// compare against another plain `new Date()`); EST is only for bucketing
+// completion timestamps (`estParts` et al. above), not for the cursor.
+// ---------------------------------------------------------------------------
+
+const HEATMAP_VIEW_LEVEL = { week: 0, month: 1, year: 2 };
+
+/** Sunday-start week boundary for `date`, at local midnight, matching the board's Sunday-start convention (see `getMonthMatrix`). */
+function startOfWeekLocal(date) {
+	const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+	d.setDate(d.getDate() - d.getDay());
+	return d;
+}
+
+/** "MM.DD" for a local Date, the heatmap-local counterpart to the board's UTC `formatMonthDay`. */
+function formatMonthDayLocal(date) {
+	return `${pad2(date.getMonth() + 1)}.${pad2(date.getDate())}`;
+}
+
+/** Title text for the heatmap header, shaped to the active view: a bare year, "Month YYYY", or a Sunday-start week range. */
+function heatmapTitleFor(view, cursor) {
+	if (view === 'year') return `${cursor.getFullYear()}`;
+	if (view === 'month') return `${MONTH_NAMES[cursor.getMonth()]} ${cursor.getFullYear()}`;
+	const start = startOfWeekLocal(cursor);
+	const end = new Date(start);
+	end.setDate(end.getDate() + 6);
+	return `${formatMonthDayLocal(start)} - ${formatMonthDayLocal(end)}, ${end.getFullYear()}`;
+}
+
+/** Steps `cursor` by one unit of `view` ("week" by 7 days, "month" by one month, "year" by one year), in the arrow's `delta` direction (-1 or 1). */
+function stepHeatmapCursor(view, cursor, delta) {
+	const d = new Date(cursor);
+	if (view === 'week') d.setDate(d.getDate() + 7 * delta);
+	else if (view === 'month') d.setMonth(d.getMonth() + delta);
+	else d.setFullYear(d.getFullYear() + delta);
+	return d;
+}
+
+/**
+ * Narrowing rule (Year to Month, Year to Week, Month to Week): if
+ * `fromView`'s period around `cursor` contains today, land on today;
+ * otherwise land on that period's earliest moment (Jan 1 for a year,
+ * the 1st for a month). The landing date works unchanged for either
+ * narrower target view, so this takes only `fromView`, not `toView`.
+ */
+function narrowHeatmapCursor(fromView, cursor) {
+	const today = new Date();
+	if (fromView === 'year') {
+		if (cursor.getFullYear() === today.getFullYear()) return new Date(today);
+		return new Date(cursor.getFullYear(), 0, 1);
+	}
+	if (fromView === 'month') {
+		if (cursor.getFullYear() === today.getFullYear() && cursor.getMonth() === today.getMonth()) {
+			return new Date(today);
+		}
+		return new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+	}
+	return new Date(cursor);
+}
+
+// ---------------------------------------------------------------------------
+// heatmap grids (Phase 3/4): pure date-matrix and level helpers feeding the
+// year/month/week renderers below. Grid cell dates are local-time, matching
+// the cursor (see the comment above); the "YYYY-MM-DD" keys they produce
+// (via `isoDateLocal`, already defined in the calendar-widget section) are
+// compared directly against `bucketByDay`'s EST-keyed Map, which is accepted
+// as equivalent for a machine running in America/New_York per the plan's
+// data-model notes — this is the one place that assumption is load-bearing.
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds a 53-column x 7-row Sunday-start grid of local Dates spanning
+ * `year`: column 0 starts on the Sunday on/before Jan 1, and the grid runs
+ * 53 full weeks forward regardless of the year's actual week count, so
+ * every year renders the same shape. Each cell carries `inRange: false`
+ * when its date falls outside `year` (leading days from the prior year,
+ * trailing days from the next).
+ */
+function getYearMatrix(year) {
+	const jan1 = new Date(year, 0, 1);
+	const start = new Date(year, 0, 1 - jan1.getDay());
+	const weeks = [];
+	for (let col = 0; col < 53; col++) {
+		const week = [];
+		for (let row = 0; row < 7; row++) {
+			const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + col * 7 + row);
+			week.push({ date, inRange: date.getFullYear() === year });
+		}
+		weeks.push(week);
+	}
+	return weeks;
+}
+
+/** Relative-to-busiest-day level: 0 for no completions, else 1-5 scaled so the busiest day in view lands on 5 and a quiet day still shows contrast rather than five near-identical cells. */
+function heatmapLevel(count, maxInView) {
+	if (!count || maxInView <= 0) return 0;
+	return Math.max(1, Math.min(5, Math.ceil((count / maxInView) * 5)));
+}
+
+/** Local-time [start, end] Date bounds (inclusive, start-of-day to start-of-day) for the heatmap's current view, used to scope the color ramp's busiest-day scan. Year excludes the year-grid's leading/trailing padding days; it is strictly Jan 1 - Dec 31. */
+function heatmapViewRange(view, cursor) {
+	if (view === 'year') {
+		return { start: new Date(cursor.getFullYear(), 0, 1), end: new Date(cursor.getFullYear(), 11, 31) };
+	}
+	if (view === 'month') {
+		return {
+			start: new Date(cursor.getFullYear(), cursor.getMonth(), 1),
+			end: new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0),
+		};
+	}
+	const start = startOfWeekLocal(cursor);
+	const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+	return { start, end };
+}
+
+/** Sums one day's per-tag counts out of a `bucketByDay` Map; 0 if the day has no entry (nothing completed, or everything completed is filtered out by the tag set). */
+function dayTotalFromMap(dayMap, dateKey) {
+	const perTag = dayMap.get(dateKey);
+	if (!perTag) return 0;
+	let total = 0;
+	for (const count of perTag.values()) total += count;
+	return total;
+}
+
+/** Walks every day in `[start, end]` inclusive and returns the highest single-day total in `dayMap`, the denominator for `heatmapLevel` across the current view. */
+function maxCountInRange(dayMap, start, end) {
+	let max = 0;
+	const d = new Date(start);
+	while (d <= end) {
+		const total = dayTotalFromMap(dayMap, isoDateLocal(d));
+		if (total > max) max = total;
+		d.setDate(d.getDate() + 1);
+	}
+	return max;
+}
+
+// ---------------------------------------------------------------------------
+// heatmap stats (Phase 9): pure helpers over an already-bucketed, unranged
+// `bucketByDay` Map (the widget's own `dayMap`, built with `range: null` so
+// it spans the whole log) feeding the stats line under the grid. Daily
+// average and days active are scoped to the elapsed portion of the current
+// view's range (so a still-in-progress year is not diluted by days that
+// have not happened yet); longest streak is confined to the view's range;
+// current streak is always measured to today regardless of the view, per
+// the plan's "navigating to last year does not report a stale current
+// streak" rule — which is exactly why it takes no range argument at all.
+// ---------------------------------------------------------------------------
+
+/** `[start, min(end, today)]` inclusive, local-midnight bounds — the window "daily average" and "days active" are measured over, so a view whose range extends into the future (this year, before Dec 31) is not averaged against days that have not happened yet. Returns `null` if the whole range is still ahead of today. */
+function heatmapElapsedRange(start, end) {
+	const today = new Date();
+	const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+	const effectiveEnd = end < todayLocal ? end : todayLocal;
+	if (effectiveEnd < start) return null;
+	return { start, end: effectiveEnd };
+}
+
+/** Sum of every day's total in `[start, end]` inclusive, from a `bucketByDay` Map. */
+function heatmapTotalInRange(dayMap, start, end) {
+	let total = 0;
+	const d = new Date(start);
+	while (d <= end) {
+		total += dayTotalFromMap(dayMap, isoDateLocal(d));
+		d.setDate(d.getDate() + 1);
+	}
+	return total;
+}
+
+/** Count of days in `[start, end]` inclusive with at least one (tag-filtered) completion. */
+function heatmapDaysActiveInRange(dayMap, start, end) {
+	let count = 0;
+	const d = new Date(start);
+	while (d <= end) {
+		if (dayTotalFromMap(dayMap, isoDateLocal(d)) > 0) count++;
+		d.setDate(d.getDate() + 1);
+	}
+	return count;
+}
+
+/** Longest run of consecutive calendar days with at least one completion, confined to `[start, end]` inclusive — the stats line's view-scoped streak, distinct from `heatmapCurrentStreak` below. */
+function heatmapLongestStreakInRange(dayMap, start, end) {
+	let longest = 0;
+	let current = 0;
+	const d = new Date(start);
+	while (d <= end) {
+		if (dayTotalFromMap(dayMap, isoDateLocal(d)) > 0) {
+			current++;
+			if (current > longest) longest = current;
+		} else {
+			current = 0;
+		}
+		d.setDate(d.getDate() + 1);
+	}
+	return longest;
+}
+
+/** Consecutive days with at least one completion, walking backward from today until the first empty day. Always measured to today, independent of the heatmap's current view/cursor; `dayMap` must be the widget's unranged, full-history Map, not a view-scoped slice, since a streak predating the current view's start must still count. */
+function heatmapCurrentStreak(dayMap) {
+	let streak = 0;
+	const today = new Date();
+	const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+	while (dayTotalFromMap(dayMap, isoDateLocal(d)) > 0) {
+		streak++;
+		d.setDate(d.getDate() - 1);
+	}
+	return streak;
+}
+
+/** The stats line's four numbers for the heatmap's current view/cursor and tag filter, computed from its already-bucketed (unranged) `dayMap`. */
+function computeHeatmapStats(dayMap, view, cursor) {
+	const range = heatmapViewRange(view, cursor);
+	const elapsed = heatmapElapsedRange(range.start, range.end);
+	let dailyAverage = 0;
+	let daysActive = 0;
+	if (elapsed) {
+		const elapsedDays = Math.round((elapsed.end - elapsed.start) / 86400000) + 1;
+		dailyAverage = heatmapTotalInRange(dayMap, elapsed.start, elapsed.end) / elapsedDays;
+		daysActive = heatmapDaysActiveInRange(dayMap, elapsed.start, elapsed.end);
+	}
+	const longestStreak = heatmapLongestStreakInRange(dayMap, range.start, range.end);
+	const currentStreak = heatmapCurrentStreak(dayMap);
+	return { dailyAverage, daysActive, longestStreak, currentStreak };
+}
+
+// ---------------------------------------------------------------------------
+// heatmap graph (Phase 10): hand-rolled inline SVG line chart — the plugin
+// has no bundler, so no charting library. X axis is always hour-of-day 0-23
+// in EST (from `bucketByHour`); Y is average completions per day, so Week,
+// Month, and Year stay directly comparable instead of Year reading roughly
+// 52x taller. Geometry constants and pure scaling helpers live here; the
+// DOM/SVG construction and the Phase 5 refresh hook are `renderHeatmapGraph`
+// / `refreshHeatmapGraph` (methods, below, alongside the grid renderers).
+// ---------------------------------------------------------------------------
+
+const HEATMAP_GRAPH_VB_W = 600;
+const HEATMAP_GRAPH_VB_H = 240;
+// left/bottom carry extra room (beyond tick labels) for the axis titles:
+// "Avg. Completions per Day" rotated along the left edge, "Hour of Day
+// (EST)" centered under the x-axis tick labels.
+const HEATMAP_GRAPH_PAD = { left: 48, right: 12, top: 12, bottom: 40 };
+const HEATMAP_GRAPH_TICK_HOURS = [0, 6, 12, 18, 23];
+
+function heatmapGraphPlotWidth() {
+	return HEATMAP_GRAPH_VB_W - HEATMAP_GRAPH_PAD.left - HEATMAP_GRAPH_PAD.right;
+}
+
+function heatmapGraphPlotHeight() {
+	return HEATMAP_GRAPH_VB_H - HEATMAP_GRAPH_PAD.top - HEATMAP_GRAPH_PAD.bottom;
+}
+
+/** SVG x-coordinate for `hour` (0-23) across the chart's fixed 0-23 axis. */
+function heatmapGraphX(hour) {
+	return HEATMAP_GRAPH_PAD.left + (hour / 23) * heatmapGraphPlotWidth();
+}
+
+/** SVG y-coordinate for `value` against a `0..yMax` scale; 0 sits on the baseline, `yMax` at the top of the plot area. */
+function heatmapGraphY(value, yMax) {
+	const h = heatmapGraphPlotHeight();
+	return HEATMAP_GRAPH_PAD.top + h - (yMax > 0 ? (value / yMax) * h : 0);
+}
+
+/** SVG `points` attribute for a 24-value (hour 0-23) series plotted against `yMax`. */
+function heatmapGraphPointsAttr(values, yMax) {
+	return values.map((v, h) => `${heatmapGraphX(h)},${heatmapGraphY(v, yMax)}`).join(' ');
+}
+
+/** Y-axis upper bound per the plan: the series maximum times 1.15 so the busiest point never touches the top. Never 0, so an all-zero chart (every enabled tag has no completions in range) still draws a real plot area instead of collapsing to a single line. */
+function heatmapGraphYMax(rawMax) {
+	return rawMax > 0 ? rawMax * 1.15 : 1;
+}
+
+/**
+ * Epoch-ms `[start, end]` for the heatmap's current local-date view range,
+ * inclusive of the end day's last millisecond — the window `bucketByHour`
+ * filters against for the graph. Local-time, not EST, the same accepted
+ * approximation `heatmapViewRange`'s other callers already rely on for a
+ * machine running in America/New_York (see the grid-matrix section header).
+ */
+function heatmapGraphEpochRange(range) {
+	return {
+		start: range.start.getTime(),
+		end: new Date(range.end.getFullYear(), range.end.getMonth(), range.end.getDate(), 23, 59, 59, 999).getTime(),
+	};
+}
+
+/** Number of calendar days spanned by `range` (inclusive) — the denominator for "average completions per day" per hour bucket. */
+function heatmapGraphDayCount(range) {
+	return Math.round((range.end - range.start) / 86400000) + 1;
+}
+
+/** "H:00 AM/PM" 12-hour label for an hour 0-23, the graph hover tooltip's title (paired with an explicit "EST" suffix at the call site, since the axis itself carries no timezone-ambiguous date). */
+function formatHeatmapHourLabel(hour) {
+	const h12 = hour % 12 === 0 ? 12 : hour % 12;
+	const suffix = hour < 12 ? 'AM' : 'PM';
+	return `${h12}:00 ${suffix}`;
+}
+
+/** Parses an "YYYY-MM-DD" date key (local or EST, they share the same string shape) back into a local-midnight Date, the inverse of `isoDateLocal`. */
+function parseLocalDateKey(key) {
+	const [y, m, d] = key.split('-').map(Number);
+	return new Date(y, m - 1, d);
+}
+
+/**
+ * Recomputes one day's per-tag completion Map directly from the master
+ * `completions` log, respecting the active tag filter. Used by the Phase 5
+ * live-update path to refresh exactly the one date-key a toggle affected,
+ * so a checkbox click never re-buckets the whole log (see `bucketByDay`,
+ * which this intentionally does not call).
+ */
+function dayTotalsFor(completions, tagSet, dateKey) {
+	const perTag = new Map();
+	for (const ev of completions || []) {
+		if (tagSet && !tagSet.has(ev.tagId)) continue;
+		if (estDateKey(ev.ts) !== dateKey) continue;
+		perTag.set(ev.tagId, (perTag.get(ev.tagId) || 0) + 1);
+	}
+	return perTag;
+}
+
+/** The 7 "YYYY-MM-DD" keys of the Sunday-start week whose Monday is `mondayIso` ("YYYY-MM-DD"), in calendar-component terms only (no timezone shift), so they compare directly against heatmap date keys. Returns `[]` for a falsy `mondayIso`. */
+function weekDateKeysFromMonday(mondayIso) {
+	if (!mondayIso) return [];
+	const monday = parseIsoDate(mondayIso);
+	const keys = [];
+	for (let i = -1; i < 6; i++) {
+		// i = -1 covers the Sunday just before Monday, since the heatmap's
+		// weeks are Sunday-start but `monday` is the week's first workday.
+		const d = addDays(monday, i);
+		keys.push(`${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`);
+	}
+	return keys;
+}
+
+/**
+ * Whether `dateKey` ("YYYY-MM-DD") falls inside the archive week whose
+ * heading spans `MM.DD` `start` to `end` and was filed under `monthYear`
+ * (the calendar year of the `## <Month>` section it's filed under, from
+ * `parseArchiveStructure`). Week headings carry no year of their own, so
+ * the year check is load-bearing: `07.23` with no year match would
+ * otherwise land on a 2026 week just because a future year's `07.23`
+ * shares the same `MM.DD`. A week that wraps the year boundary
+ * (`start > end`, e.g. "12.28 - 01.03") spans `monthYear` for its back
+ * half and `monthYear + 1` for its front half.
+ */
+function dateKeyInArchiveWeek(dateKey, monthYear, start, end) {
+	const targetYear = Number(dateKey.slice(0, 4));
+	const target = dateKey.slice(5).replace('-', '.'); // "YYYY-MM-DD" -> "MM.DD"
+	if (start <= end) return targetYear === monthYear && target >= start && target <= end;
+	return (targetYear === monthYear && target >= start) || (targetYear === monthYear + 1 && target <= end);
+}
+
+/**
+ * Finds the archive week heading (if any) whose `MM.DD - MM.DD` range, on
+ * its section's actual calendar year, contains `dateKey` ("YYYY-MM-DD"),
+ * scanning `structure.months` in document order. Returns `null` if
+ * `structure` is `null` or no week's range contains the day — including a
+ * day that is still in This Week or Next Week, or a day in a year nothing
+ * has been archived under yet, both of which correctly have no heading.
+ */
+function findArchiveWeekHeading(structure, dateKey) {
+	if (!structure) return null;
+	for (const month of structure.months) {
+		for (const week of month.weeks) {
+			const m = week.heading.match(/(\d{2}\.\d{2}) - (\d{2}\.\d{2})/);
+			if (!m) continue;
+			if (dateKeyInArchiveWeek(dateKey, month.year, m[1], m[2])) return week.heading;
+		}
+	}
+	return null;
+}
+
+/**
+ * Title-click picker for the heatmap header, shaped to the active view:
+ * - Week view: the cursor month as a calendar grid; hovering highlights a
+ *   whole row, clicking a row selects that Sunday-start week.
+ * - Month view: an Apple-Calendar-style year of 12 mini-months, each a
+ *   real 7-column day grid from `getMonthMatrix`, cursor month highlighted;
+ *   clicking anywhere in a month selects it.
+ * - Year view: a grid of years with completion data plus the current year,
+ *   cursor year highlighted.
+ * Always just sets the cursor via `onSelect` and closes; the caller
+ * re-renders the heatmap widget.
+ */
+class HeatmapPeriodPickerModal extends Modal {
+	constructor(app, plugin, view, cursor, onSelect) {
+		super(app);
+		this.plugin = plugin;
+		this.view = view;
+		this.cursor = cursor;
+		this.onSelect = onSelect;
+	}
+
+	onOpen() {
+		this.modalEl.addClass('work-heatmap-picker-modal');
+		if (this.view === 'week') this.renderWeekPicker();
+		else if (this.view === 'month') this.renderMonthPicker();
+		else this.renderYearPicker();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+
+	select(date) {
+		this.onSelect(date);
+		this.close();
+	}
+
+	renderWeekPicker() {
+		this.titleEl.setText(`${MONTH_NAMES[this.cursor.getMonth()]} ${this.cursor.getFullYear()}`);
+		const { contentEl } = this;
+
+		const weekdayRow = contentEl.createDiv({ cls: 'work-heatmap-picker-weekdays' });
+		for (const label of WEEKDAY_SHORT_LABELS) {
+			weekdayRow.createDiv({ cls: 'work-heatmap-picker-weekday', text: label });
+		}
+
+		const matrix = getMonthMatrix(this.cursor.getFullYear(), this.cursor.getMonth());
+		const cursorWeekStart = startOfWeekLocal(this.cursor).getTime();
+		const grid = contentEl.createDiv({ cls: 'work-heatmap-picker-week-grid' });
+		for (let row = 0; row < 6; row++) {
+			const weekDates = matrix.slice(row * 7, row * 7 + 7);
+			const weekRow = grid.createDiv({ cls: 'work-heatmap-picker-week-row' });
+			if (startOfWeekLocal(weekDates[0]).getTime() === cursorWeekStart) weekRow.addClass('is-selected');
+			for (const date of weekDates) {
+				const cell = weekRow.createDiv({ cls: 'work-heatmap-picker-day', text: String(date.getDate()) });
+				if (date.getMonth() !== this.cursor.getMonth()) cell.addClass('is-other-month');
+			}
+			weekRow.addEventListener('click', () => this.select(weekDates[0]));
+		}
+	}
+
+	renderMonthPicker() {
+		const year = this.cursor.getFullYear();
+		this.titleEl.setText(`${year}`);
+		const { contentEl } = this;
+
+		const grid = contentEl.createDiv({ cls: 'work-heatmap-picker-month-grid' });
+		for (let m = 0; m < 12; m++) {
+			const monthBox = grid.createDiv({ cls: 'work-heatmap-picker-mini-month' });
+			if (m === this.cursor.getMonth()) monthBox.addClass('is-selected');
+			monthBox.createDiv({ cls: 'work-heatmap-picker-mini-month-label', text: MONTH_NAMES[m].slice(0, 3) });
+
+			const miniWeekdays = monthBox.createDiv({ cls: 'work-heatmap-picker-mini-weekdays' });
+			for (const label of WEEKDAY_SHORT_LABELS) {
+				miniWeekdays.createDiv({ cls: 'work-heatmap-picker-mini-weekday', text: label.slice(0, 1) });
+			}
+
+			const miniGrid = monthBox.createDiv({ cls: 'work-heatmap-picker-mini-grid' });
+			for (const date of getMonthMatrix(year, m)) {
+				const cell = miniGrid.createDiv({ cls: 'work-heatmap-picker-mini-day', text: String(date.getDate()) });
+				if (date.getMonth() !== m) cell.addClass('is-other-month');
+			}
+			monthBox.addEventListener('click', () => this.select(new Date(year, m, 1)));
+		}
+	}
+
+	renderYearPicker() {
+		this.titleEl.setText('Select year');
+		const { contentEl } = this;
+
+		const years = new Set([new Date().getFullYear()]);
+		for (const ev of this.plugin.data.completions || []) years.add(estParts(ev.ts).year);
+		const sorted = [...years].sort((a, b) => a - b);
+
+		const grid = contentEl.createDiv({ cls: 'work-heatmap-picker-year-grid' });
+		for (const year of sorted) {
+			const cell = grid.createDiv({ cls: 'work-heatmap-picker-year', text: String(year) });
+			if (year === this.cursor.getFullYear()) cell.addClass('is-selected');
+			cell.addEventListener('click', () => this.select(new Date(year, 0, 1)));
+		}
+	}
+}
+
+/** Whether `tagId` counts under the heatmap's saved filter: every tag when `enabledTagIds` is `null` (the default), otherwise only ids present in that explicit array. */
+function heatmapTagEnabled(heatmapData, tagId) {
+	const ids = heatmapData && heatmapData.enabledTagIds;
+	if (!Array.isArray(ids)) return true;
+	return ids.includes(tagId);
+}
+
+/**
+ * Tag Menu modal: every tag (live plus retired) laid out in centered rows
+ * of five — swatch, name, toggle, mirroring the Task Menu tag chip with
+ * the X replaced by a toggle — with Toggle All On/Off above the grid and a
+ * Color scheme dropdown (Lime/Ice) below it. Both selections write
+ * straight to `data.json`; the modal's own grid re-renders immediately,
+ * and the heatmap widget behind it re-renders once, on close.
+ */
+class HeatmapTagMenuModal extends Modal {
+	constructor(app, plugin, onClose) {
+		super(app);
+		this.plugin = plugin;
+		this.onCloseCallback = onClose;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Tag Menu');
+		this.modalEl.addClass('work-heatmap-tag-menu-modal');
+		this.render();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		if (this.onCloseCallback) this.onCloseCallback();
+	}
+
+	allTags() {
+		return [...(this.plugin.data.tags || []), ...(this.plugin.data.retiredTags || [])];
+	}
+
+	setEnabledIds(ids) {
+		this.plugin.data.heatmap.enabledTagIds = ids;
+		this.plugin.scheduleSave();
+		this.render();
+	}
+
+	toggleTag(tagId) {
+		const current = this.plugin.data.heatmap.enabledTagIds;
+		let ids;
+		if (!Array.isArray(current)) {
+			// Currently "all on" (null): disable just this one by
+			// materializing the explicit list as every other tag.
+			ids = this.allTags()
+				.map((t) => t.id)
+				.filter((id) => id !== tagId);
+		} else if (current.includes(tagId)) {
+			ids = current.filter((id) => id !== tagId);
+		} else {
+			ids = [...current, tagId];
+		}
+		this.setEnabledIds(ids);
+	}
+
+	render() {
+		const { contentEl } = this;
+		contentEl.empty();
+
+		const toggleAllRow = contentEl.createDiv({ cls: 'work-heatmap-tag-menu-toggle-all' });
+		const allOnBtn = toggleAllRow.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Toggle All On' });
+		allOnBtn.addEventListener('click', () => this.setEnabledIds(null));
+		const allOffBtn = toggleAllRow.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Toggle All Off' });
+		allOffBtn.addEventListener('click', () => this.setEnabledIds([]));
+
+		const tags = this.allTags();
+		const grid = contentEl.createDiv({ cls: 'work-heatmap-tag-menu-grid' });
+		if (!tags.length) {
+			grid.createEl('p', { cls: 'work-tm-tag-manager-empty', text: 'No tags yet.' });
+		}
+		for (const tag of tags) {
+			const row = grid.createDiv({ cls: 'work-heatmap-tag-menu-row' });
+			const swatch = row.createDiv({ cls: 'work-tm-tag-swatch' });
+			swatch.style.backgroundColor = tag.color;
+			row.createSpan({ cls: 'work-heatmap-tag-menu-name', text: tag.name });
+			const toggle = row.createDiv({ cls: 'work-heatmap-tag-menu-toggle' });
+			toggle.toggleClass('is-on', heatmapTagEnabled(this.plugin.data.heatmap, tag.id));
+			toggle.addEventListener('click', () => this.toggleTag(tag.id));
+		}
+
+		const schemeRow = contentEl.createDiv({ cls: 'work-tm-field-row work-heatmap-tag-menu-scheme-row' });
+		schemeRow.createEl('label', { text: 'Color scheme' });
+		const schemeSelect = schemeRow.createEl('select', { cls: 'work-tm-select' });
+		schemeSelect.createEl('option', { value: 'lime', text: 'Lime' });
+		schemeSelect.createEl('option', { value: 'ice', text: 'Ice' });
+		schemeSelect.value = this.plugin.data.heatmap.colorScheme || 'lime';
+		schemeSelect.addEventListener('change', () => {
+			this.plugin.data.heatmap.colorScheme = schemeSelect.value;
+			this.plugin.scheduleSave();
+		});
+	}
+}
+
+// ---------------------------------------------------------------------------
+// plugin
+// ---------------------------------------------------------------------------
+
+module.exports = class WorkDashboard extends Plugin {
+	async onload() {
+		const loaded = await this.loadData();
+		this.data = Object.assign(buildDefaultData(), loaded || {});
+		// Belt-and-suspenders for a v1 file: Object.assign above already fills
+		// any key `loaded` lacks from the default, but a partially-written
+		// `heatmap` (e.g. hand edited) is still guarded here explicitly.
+		if (!Array.isArray(this.data.completions)) this.data.completions = [];
+		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
+		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
+		this.data.schemaVersion = SCHEMA_VERSION;
+		this.saveTimer = null;
+		// Phase 5: every live-rendered work-heatmap block registers itself
+		// here so a checkbox toggle can reach across and update it; see
+		// `renderHeatmapWidget` and `notifyCompletionChange`.
+		this.heatmapWidgets = new Set();
+		this.heatmapPendingDateKeys = new Set();
+		this.heatmapFrameScheduled = false;
+
+		// Id hygiene must run before anything calls `nextId` this session
+		// (dry-run import aside, which never writes): seed the counter from
+		// every id already on disk, then fix any pre-existing duplicate.
+		this.seedIdCounter();
+		this.dedupeItemIds();
+
+		this.registerMarkdownCodeBlockProcessor('work-calendar', (source, el) => {
+			this.renderCalendarWidget(el);
+		});
+
+		this.registerMarkdownCodeBlockProcessor('work-week', (source, el, ctx) => {
+			this.renderWeekWidget(el, ctx);
+		});
+
+		this.registerMarkdownCodeBlockProcessor('work-week-next', (source, el, ctx) => {
+			this.renderNextWeekWidget(el, ctx);
+		});
+
+		this.registerMarkdownCodeBlockProcessor('work-archive', (source, el) => {
+			this.renderArchiveNavigator(el);
+		});
+
+		this.registerMarkdownCodeBlockProcessor('work-heatmap', (source, el, ctx) => {
+			this.renderHeatmapWidget(el, ctx);
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-dry-run-import',
+			name: 'Dry-run import This Week / Next Week (no writes)',
+			callback: () => this.dryRunImport(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-roll-week',
+			name: 'Roll work week',
+			callback: () => this.rollWeek(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-open-task-menu',
+			name: 'Open Task Menu',
+			callback: () => this.openTaskMenu(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-undo-last-roll',
+			name: 'Undo Last Roll',
+			callback: () => this.undoLastRoll(),
+		});
+
+		this.addCommand({
+			id: 'work-dashboard-dump-heatmap-log',
+			name: 'Dump heatmap completion log',
+			callback: () => this.dumpHeatmapLog(),
+		});
+	}
+
+	async onunload() {
+		await this.flushSave();
+	}
+
+	/** Debounces data.json writes ~500ms so rapid checkbox toggling coalesces into one write. */
+	scheduleSave() {
+		if (this.saveTimer) clearTimeout(this.saveTimer);
+		this.saveTimer = setTimeout(() => {
+			this.saveTimer = null;
+			this.saveData(this.data);
+		}, 500);
+	}
+
+	/** Flushes any pending debounced save immediately (modal close, plugin unload). */
+	async flushSave() {
+		if (this.saveTimer) {
+			clearTimeout(this.saveTimer);
+			this.saveTimer = null;
+		}
+		await this.saveData(this.data);
+	}
+
+	/**
+	 * Raises the module-level `idCounter` to the highest numeric suffix found
+	 * across both weeks, `tags`, `retiredTags`, and `events`, so `nextId`
+	 * never reissues an id already used in an earlier session — `idCounter`
+	 * itself resets to 0 on every plugin load.
+	 */
+	seedIdCounter() {
+		let max = idCounter;
+		const consider = (id) => {
+			const m = typeof id === 'string' && id.match(/^[a-z](\d+)$/);
+			if (m) max = Math.max(max, Number(m[1]));
+		};
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			const week = this.data[weekKey];
+			if (!week) continue;
+			for (const dayKey of DAY_ORDER) {
+				for (const item of (week.days || {})[dayKey] || []) consider(item.id);
+			}
+		}
+		for (const tag of this.data.tags || []) consider(tag.id);
+		for (const tag of this.data.retiredTags || []) consider(tag.id);
+		for (const dateKey of Object.keys(this.data.events || {})) {
+			for (const ev of this.data.events[dateKey] || []) consider(ev.id);
+		}
+		idCounter = max;
+	}
+
+	/**
+	 * One-time pass, guarded by `data.idsDeduped`, that reassigns a fresh id
+	 * to every item whose id repeats one already seen earlier in document
+	 * order. Must run after `seedIdCounter` so the replacement ids it mints
+	 * cannot themselves collide with an id already in use. Existing
+	 * duplicates matter now because the completion log's `removeCompletion`
+	 * finds "the newest event matching itemId" — a duplicate id would let
+	 * unchecking one task erase a different task's completion event.
+	 */
+	dedupeItemIds() {
+		if (this.data.idsDeduped) return;
+		const seen = new Set();
+		let reassigned = 0;
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			const week = this.data[weekKey];
+			if (!week) continue;
+			for (const dayKey of DAY_ORDER) {
+				for (const item of (week.days || {})[dayKey] || []) {
+					if (seen.has(item.id)) {
+						const oldId = item.id;
+						item.id = nextId('i');
+						console.warn(`[work-dashboard] de-duplicated item id "${oldId}" -> "${item.id}" (${weekKey}.${dayKey})`);
+						reassigned += 1;
+					}
+					seen.add(item.id);
+				}
+			}
+		}
+		this.data.idsDeduped = true;
+		this.scheduleSave();
+		if (reassigned > 0) {
+			new Notice(`[work-dashboard] fixed ${reassigned} duplicate item id(s), see console`);
+		}
+	}
+
+	/** Appends a completion event for `item` if it carries a tag; untagged items record nothing, matching the owner's "only tagged tasks count" rule. */
+	recordCompletion(item) {
+		if (!item.tagId) return;
+		this.data.completions.push({ ts: Date.now(), tagId: item.tagId, itemId: item.id });
+		this.scheduleSave();
+	}
+
+	/** Removes the newest completion event matching `item.id` and returns its original `ts` (or `null` if none existed), so the caller can notify the heatmap of the day that lost a completion. */
+	removeCompletion(item) {
+		const list = this.data.completions;
+		for (let i = list.length - 1; i >= 0; i--) {
+			if (list[i].itemId === item.id) {
+				const [removed] = list.splice(i, 1);
+				this.scheduleSave();
+				return removed.ts;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Keeps an already-done item's completion event tracking its current
+	 * tag while the task is still live: changing the tag rewrites the
+	 * event's `tagId`, clearing the tag removes the event, and tagging a
+	 * task that was already checked (but had no tag, so nothing was
+	 * recorded) creates one now. No-op for an item that isn't done — there
+	 * is no event to keep in sync yet, and checking it later goes through
+	 * `recordCompletion` instead.
+	 */
+	syncCompletionTag(item, newTagId) {
+		if (!item.done) return;
+		const list = this.data.completions;
+		let idx = -1;
+		for (let i = list.length - 1; i >= 0; i--) {
+			if (list[i].itemId === item.id) {
+				idx = i;
+				break;
+			}
+		}
+		if (newTagId) {
+			if (idx !== -1) list[idx].tagId = newTagId;
+			else list.push({ ts: Date.now(), tagId: newTagId, itemId: item.id });
+		} else if (idx !== -1) {
+			list.splice(idx, 1);
+		}
+		this.scheduleSave();
+	}
+
+	/**
+	 * Resolves `ts` (an affected completion's own timestamp — "now" on check,
+	 * the removed event's original `ts` on uncheck) to an EST date key and
+	 * queues it for every registered heatmap widget. Dispatches are
+	 * coalesced onto a single `requestAnimationFrame`, so checking several
+	 * boxes in quick succession produces at most one update pass per frame
+	 * instead of one per click.
+	 */
+	notifyCompletionChange(ts) {
+		if (!this.heatmapWidgets || !this.heatmapWidgets.size) return;
+		this.heatmapPendingDateKeys.add(estDateKey(ts));
+		if (this.heatmapFrameScheduled) return;
+		this.heatmapFrameScheduled = true;
+		requestAnimationFrame(() => {
+			this.heatmapFrameScheduled = false;
+			const changed = this.heatmapPendingDateKeys;
+			this.heatmapPendingDateKeys = new Set();
+			for (const widget of this.heatmapWidgets) {
+				widget.refresh(changed);
+			}
+		});
+	}
+
+	/** Looks up a tag by id in `tags`, then `retiredTags` (deleted but still referenced by historical completion events), falling back to a neutral gray placeholder so a dangling `tagId` never breaks a render. Returns `null` for a falsy `tagId`. */
+	resolveTag(tagId) {
+		if (!tagId) return null;
+		const tag =
+			(this.data.tags || []).find((t) => t.id === tagId) ||
+			(this.data.retiredTags || []).find((t) => t.id === tagId);
+		if (tag) return { name: tag.name, color: tag.color };
+		return { name: 'Unknown tag', color: 'var(--background-modifier-border)' };
+	}
+
+	/** Builds the `tagSet` argument `bucketByDay`/`bucketByHour`/`dayTotalsFor` expect from the heatmap's saved filter: `null` for "all tags" (the default), or a `Set` of exactly the enabled ids. */
+	heatmapTagSet() {
+		const ids = this.data.heatmap && this.data.heatmap.enabledTagIds;
+		return Array.isArray(ids) ? new Set(ids) : null;
+	}
+
+	/** Palette command: logs the completion log's size, date range, per-tag totals, and any surviving duplicate item ids to the console. Writes nothing to data.json. */
+	dumpHeatmapLog() {
+		const completions = this.data.completions || [];
+		console.log(`[work-dashboard] heatmap completion log: ${completions.length} event(s)`);
+		if (completions.length) {
+			const sorted = [...completions].sort((a, b) => a.ts - b.ts);
+			console.log(
+				`[work-dashboard]   range: ${new Date(sorted[0].ts).toISOString()} .. ${new Date(
+					sorted[sorted.length - 1].ts
+				).toISOString()}`
+			);
+		}
+		const totals = new Map();
+		for (const ev of completions) totals.set(ev.tagId, (totals.get(ev.tagId) || 0) + 1);
+		for (const [tagId, count] of totals) {
+			const tag = this.resolveTag(tagId);
+			console.log(`[work-dashboard]   ${tag ? tag.name : tagId}: ${count}`);
+		}
+
+		const seen = new Set();
+		const dupes = new Set();
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			const week = this.data[weekKey];
+			if (!week) continue;
+			for (const dayKey of DAY_ORDER) {
+				for (const item of (week.days || {})[dayKey] || []) {
+					if (seen.has(item.id)) dupes.add(item.id);
+					seen.add(item.id);
+				}
+			}
+		}
+		console.log(`[work-dashboard]   duplicate item ids still present: ${dupes.size ? [...dupes].join(', ') : 'none'}`);
+		new Notice(`[work-dashboard] heatmap log dumped to console: ${completions.length} event(s), ${dupes.size} duplicate id(s)`);
+	}
+
+	/** Removes a tag, snapshots it onto `retiredTags` first so historical completion events keep resolving to a name and color, and clears its id off every task in both in-flight weeks that referenced it. */
+	deleteTag(tagId) {
+		const tag = (this.data.tags || []).find((t) => t.id === tagId);
+		if (tag) this.data.retiredTags.push({ id: tag.id, name: tag.name, color: tag.color });
+		this.data.tags = (this.data.tags || []).filter((t) => t.id !== tagId);
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			const week = this.data[weekKey];
+			if (!week) continue;
+			for (const dayKey of DAY_ORDER) {
+				for (const item of (week.days || {})[dayKey] || []) {
+					if (item.tagId === tagId) item.tagId = null;
+				}
+			}
+		}
+		this.scheduleSave();
+	}
+
+	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, left to right), label, and board. */
+	renderWeekWidget(el, ctx) {
+		const container = el.createDiv({ cls: 'work-dashboard work-week-widget' });
+
+		const toolbar = container.createDiv({ cls: 'work-week-toolbar' });
+
+		const rollBtn = toolbar.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Roll Week' });
+		rollBtn.addEventListener('click', () => this.rollWeek());
+
+		const undoBtn = toolbar.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Undo Last Roll' });
+		if (!this.data.undo) {
+			undoBtn.disabled = true;
+			undoBtn.addClass('is-disabled');
+		}
+		undoBtn.addEventListener('click', () => this.undoLastRoll());
+
+		const taskMenuBtn = toolbar.createEl('button', { cls: 'work-btn', text: 'Task Menu' });
+		taskMenuBtn.addEventListener('click', () => this.openTaskMenu());
+
+		const label = container.createDiv({ cls: 'work-week-label' });
+		label.setText(weekRangeLabel(this.data.thisWeek));
+
+		renderWeekBoard(container, this.data.thisWeek, this, ctx);
+	}
+
+	/** Renders the Next Week widget: board only, no toolbar. */
+	renderNextWeekWidget(el, ctx) {
+		const container = el.createDiv({ cls: 'work-dashboard work-week-widget work-week-widget-next' });
+		renderWeekBoard(container, this.data.nextWeek, this, ctx);
+	}
+
+	openTaskMenu() {
+		new TaskMenuModal(this.app, this).open();
+	}
+
+	/** Entry point for the work-calendar fence: owns a view-only { year, month } closure and re-renders just this widget's container on navigation, event save, or delete. */
+	renderCalendarWidget(el) {
+		const container = el.createDiv({ cls: 'work-dashboard work-calendar-widget' });
+		const today = new Date();
+		const state = { year: today.getFullYear(), month: today.getMonth() };
+		const rerender = () => this.renderCalendarGrid(container, state, rerender);
+		rerender();
+	}
+
+	/** Rebuilds the header (Current Month / ‹ / title / ›), weekday row, and the fixed 42-cell grid for `state.year`/`state.month`. */
+	renderCalendarGrid(container, state, rerender) {
+		container.empty();
+
+		const header = container.createDiv({ cls: 'work-calendar-header' });
+		const currentBtn = header.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Current Month' });
+		currentBtn.addEventListener('click', () => {
+			const now = new Date();
+			state.year = now.getFullYear();
+			state.month = now.getMonth();
+			rerender();
+		});
+
+		const nav = header.createDiv({ cls: 'work-calendar-nav' });
+		const prevBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '‹' });
+		nav.createDiv({ cls: 'work-calendar-title', text: `${MONTH_NAMES[state.month]} ${state.year}` });
+		const nextBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '›' });
+		prevBtn.addEventListener('click', () => {
+			state.month -= 1;
+			if (state.month < 0) {
+				state.month = 11;
+				state.year -= 1;
+			}
+			rerender();
+		});
+		nextBtn.addEventListener('click', () => {
+			state.month += 1;
+			if (state.month > 11) {
+				state.month = 0;
+				state.year += 1;
+			}
+			rerender();
+		});
+
+		const weekdayRow = container.createDiv({ cls: 'work-calendar-weekdays' });
+		for (const label of WEEKDAY_SHORT_LABELS) {
+			weekdayRow.createDiv({ cls: 'work-calendar-weekday', text: label });
+		}
+
+		const grid = container.createDiv({ cls: 'work-calendar-grid' });
+		const todayKey = todayIsoDateLocal();
+		for (const date of getMonthMatrix(state.year, state.month)) {
+			this.renderCalendarCell(grid, date, state, rerender, todayKey);
+		}
+	}
+
+	/** Renders one grid cell: the date number, up to MAX_VISIBLE_CHIPS event chips (clamped two lines each) plus a "+N more" overflow chip, and a click-empty-space handler that opens a blank EventModal. */
+	renderCalendarCell(grid, date, state, rerender, todayKey) {
+		const dateKey = isoDateLocal(date);
+		const cell = grid.createDiv({ cls: 'work-calendar-cell' });
+		if (date.getMonth() !== state.month) cell.addClass('is-other-month');
+		if (dateKey === todayKey) cell.addClass('is-today');
+
+		cell.createDiv({ cls: 'work-calendar-date', text: String(date.getDate()) });
+
+		const chipsWrap = cell.createDiv({ cls: 'work-calendar-chips' });
+		const events = (this.data.events || {})[dateKey] || [];
+		const visible = events.slice(0, MAX_VISIBLE_CHIPS);
+		for (const ev of visible) {
+			const chip = chipsWrap.createDiv({ cls: 'work-calendar-chip', text: ev.title });
+			chip.addEventListener('click', (e) => {
+				e.stopPropagation();
+				this.openEventModal(dateKey, ev, rerender);
+			});
+		}
+		if (events.length > visible.length) {
+			const more = chipsWrap.createDiv({
+				cls: 'work-calendar-chip work-calendar-chip-more',
+				text: `+${events.length - visible.length} more`,
+			});
+			more.addEventListener('click', (e) => {
+				e.stopPropagation();
+				new DayEventsModal(this.app, this, dateKey, rerender).open();
+			});
+		}
+
+		cell.addEventListener('click', () => this.openEventModal(dateKey, null, rerender));
+	}
+
+	openEventModal(dateKey, existingEvent, onSaved) {
+		new EventModal(this.app, this, dateKey, existingEvent, onSaved).open();
+	}
+
+	addEvent(dateKey, title, description) {
+		if (!this.data.events[dateKey]) this.data.events[dateKey] = [];
+		const event = { id: nextId('e'), title, description };
+		this.data.events[dateKey].push(event);
+		this.scheduleSave();
+		return event;
+	}
+
+	updateEvent(dateKey, eventId, title, description) {
+		const list = (this.data.events || {})[dateKey] || [];
+		const ev = list.find((e) => e.id === eventId);
+		if (!ev) return;
+		ev.title = title;
+		ev.description = description;
+		this.scheduleSave();
+	}
+
+	deleteEvent(dateKey, eventId) {
+		const list = (this.data.events || {})[dateKey];
+		if (!list) return;
+		const idx = list.findIndex((e) => e.id === eventId);
+		if (idx === -1) return;
+		list.splice(idx, 1);
+		if (list.length === 0) delete this.data.events[dateKey];
+		this.scheduleSave();
+	}
+
+	/**
+	 * Forces every open view onto 20.02 to fully rebuild, so edits made in the
+	 * Task Menu modal (which mutates `this.data` directly, bypassing the
+	 * cached live-preview code block widgets) are visible in both Reading and
+	 * Live Preview mode as soon as the modal closes. `setViewState` back to
+	 * the same state is the documented way to force a markdown view to
+	 * recreate itself; it is only called on modal close, not during normal
+	 * board interaction, so it is not a performance concern.
+	 */
+	async refreshWorkListViews() {
+		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
+			const file = leaf.view && leaf.view.file;
+			return file && file.path === WORK_LIST_PATH;
+		});
+		for (const leaf of leaves) {
+			const state = leaf.getViewState();
+			await leaf.setViewState({ type: 'empty' });
+			await leaf.setViewState(state);
+		}
+	}
+
+	rollWeek() {
+		new RollWeekConfirmModal(this.app, this).open();
+	}
+
+	/**
+	 * Archives This Week into 20.05, promotes Next Week to This Week, and
+	 * seeds a fresh blank Next Week. Snapshots the archive note text plus
+	 * both weeks' data first, so Undo last roll can restore both in one step.
+	 */
+	async performRollWeek() {
+		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
+		if (!file) {
+			new Notice(`[work-dashboard] archive file not found: ${ARCHIVE_PATH}`);
+			return;
+		}
+
+		const archiveTextBefore = await this.app.vault.read(file);
+		const snapshot = {
+			archiveText: archiveTextBefore,
+			thisWeek: JSON.parse(JSON.stringify(this.data.thisWeek)),
+			nextWeek: JSON.parse(JSON.stringify(this.data.nextWeek)),
+		};
+
+		const { text: newArchiveText, rollover } = insertArchiveEntry(
+			archiveTextBefore,
+			this.data.thisWeek,
+			this.data.tags
+		);
+		await this.app.vault.process(file, () => newArchiveText);
+
+		this.data.undo = snapshot;
+		this.data.thisWeek = this.data.nextWeek;
+		const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
+		this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
+
+		await this.flushSave();
+		await this.refreshWorkListViews();
+
+		new Notice(
+			rollover
+				? '[work-dashboard] rolled week; archived week fell past the archive note\'s year, filed under a new year heading'
+				: '[work-dashboard] rolled week into archive'
+		);
+	}
+
+	/** Restores both the archive note text and both in-flight weeks from the pre-roll snapshot, then clears it. */
+	async undoLastRoll() {
+		const snapshot = this.data.undo;
+		if (!snapshot) {
+			new Notice('[work-dashboard] nothing to undo');
+			return;
+		}
+
+		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
+		if (file) {
+			await this.app.vault.process(file, () => snapshot.archiveText);
+		}
+
+		this.data.thisWeek = snapshot.thisWeek;
+		this.data.nextWeek = snapshot.nextWeek;
+		this.data.undo = null;
+
+		await this.flushSave();
+		await this.refreshWorkListViews();
+
+		new Notice('[work-dashboard] last roll undone');
+	}
+
+	/** Entry point for the work-archive fence: owns a view-only { selectedMonth, selectedWeekHeading } closure and re-renders just this widget's container on navigation. */
+	renderArchiveNavigator(el) {
+		const container = el.createDiv({ cls: 'work-dashboard work-archive-widget' });
+		const state = { selectedMonth: null, selectedWeekHeading: null };
+		const rerender = () => this.renderArchiveNavigatorBody(container, state, rerender);
+		rerender();
+	}
+
+	/** Parses 20.05 into { months } once per mtime, so repeated re-renders between edits never re-scan the file (see PLAN.md Phase 10 performance notes). */
+	async getArchiveStructure() {
+		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
+		if (!file) return null;
+		const mtime = file.stat.mtime;
+		if (this.archiveCache && this.archiveCache.mtime === mtime) {
+			return this.archiveCache.structure;
+		}
+		const text = await this.app.vault.cachedRead(file);
+		const structure = parseArchiveStructure(text, ARCHIVE_NOTE_YEAR);
+		this.archiveCache = { mtime, structure };
+		return structure;
+	}
+
+	/** Rebuilds the navigator: Latest / ‹ / title / ›, the 12 month chips, and the selected month's week rows with progress bars. */
+	async renderArchiveNavigatorBody(container, state, rerender) {
+		container.empty();
+		const structure = await this.getArchiveStructure();
+		if (!structure || !structure.months.length) {
+			container.createDiv({ cls: 'work-dashboard-placeholder', text: '[work-dashboard] no archived weeks yet' });
+			return;
+		}
+
+		const monthsWithData = structure.months; // newest first, document order
+		const dataOrderedNames = monthsWithData.map((m) => m.name);
+		if (!state.selectedMonth || !dataOrderedNames.includes(state.selectedMonth)) {
+			state.selectedMonth = monthsWithData[0].name; // newest month with data, selected on load
+		}
+
+		const header = container.createDiv({ cls: 'work-archive-header' });
+
+		const leftGroup = header.createDiv({ cls: 'work-archive-header-group' });
+		const latestBtn = leftGroup.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Latest' });
+		latestBtn.addEventListener('click', () => {
+			// Latest only changes which month's weeks the navigator lists;
+			// it never scrolls the note. Only clicking a specific week row
+			// does that (see the week row handler below).
+			state.selectedMonth = monthsWithData[0].name;
+			rerender();
+		});
+		const closeDropdownBtn = leftGroup.createEl('button', {
+			cls: 'work-btn work-btn-ghost',
+			text: 'Close Dropdown',
+			attr: { title: 'Fold every Week heading, leaving months and other headers expanded' },
+		});
+		closeDropdownBtn.addEventListener('click', () => this.closeAllArchiveDropdowns());
+
+		const nav = header.createDiv({ cls: 'work-archive-nav' });
+		const prevBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '‹' });
+		nav.createDiv({ cls: 'work-archive-title', text: state.selectedMonth });
+		const nextBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '›' });
+
+		// Prev/Next step through calendar order (Jan..Dec) restricted to
+		// months that actually have data, so they move chronologically
+		// instead of jumping around the note's newest-first storage order.
+		// Like Latest, they only change the navigator's own list and never
+		// scroll the note.
+		const chronological = MONTH_NAMES.filter((name) => dataOrderedNames.includes(name));
+		const moveMonth = (delta) => {
+			const idx = chronological.indexOf(state.selectedMonth);
+			if (idx === -1) return;
+			const nextIdx = Math.max(0, Math.min(chronological.length - 1, idx + delta));
+			state.selectedMonth = chronological[nextIdx];
+			rerender();
+		};
+		prevBtn.addEventListener('click', () => moveMonth(-1));
+		nextBtn.addEventListener('click', () => moveMonth(1));
+
+		const chipsRow = container.createDiv({ cls: 'work-archive-month-chips' });
+		for (const name of MONTH_NAMES) {
+			const hasData = dataOrderedNames.includes(name);
+			const chip = chipsRow.createDiv({ cls: 'work-archive-month-chip', text: name.slice(0, 3) });
+			if (!hasData) {
+				chip.addClass('is-empty');
+				continue;
+			}
+			if (name === state.selectedMonth) chip.addClass('is-selected');
+			// Month chips, like Latest and the arrows, only switch which
+			// month's weeks are listed below; they do not scroll the note.
+			chip.addEventListener('click', () => {
+				state.selectedMonth = name;
+				rerender();
+			});
+		}
+
+		const monthEntry = monthsWithData.find((m) => m.name === state.selectedMonth);
+		const weekList = container.createDiv({ cls: 'work-archive-week-list' });
+		for (const week of monthEntry ? monthEntry.weeks : []) {
+			const row = weekList.createDiv({ cls: 'work-archive-week-row' });
+			if (week.heading === state.selectedWeekHeading) row.addClass('is-active');
+
+			const doneText = week.total > 0 ? ` - ${week.done}/${week.total} done` : '';
+			row.createDiv({ cls: 'work-archive-week-label', text: `${week.heading}${doneText}` });
+
+			const progress = row.createDiv({ cls: 'work-archive-week-progress' });
+			const bar = progress.createDiv({ cls: 'work-archive-week-progress-bar' });
+			bar.style.width = `${week.total > 0 ? Math.round((week.done / week.total) * 100) : 0}%`;
+
+			row.addEventListener('click', () => {
+				state.selectedWeekHeading = week.heading;
+				this.jumpToArchiveHeading(week.heading);
+				rerender();
+			});
+		}
+	}
+
+	/**
+	 * Scrolls 20.05 to a heading by its exact text, the same way clicking
+	 * an internal `[[#Heading]]` link does. If 20.05 is already open in a
+	 * leaf, that leaf is revealed and scrolled in place rather than left to
+	 * `openLinkText`'s own "current leaf" resolution: a click originating
+	 * inside a rendered code-block widget (the archive navigator row, or a
+	 * heatmap day cell) never focuses a leaf the way a real editor click
+	 * or an `<a>` link click does, so `workspace.activeLeaf` has nothing
+	 * usable for `openLinkText(..., false)` to reuse and it opens a new
+	 * tab every time instead — confirmed live, not a theoretical risk. A
+	 * new leaf is still opened, via the original `openLinkText` path, only
+	 * when 20.05 is not open anywhere yet. Only the week row click (and
+	 * the heatmap's day click) uses this; Latest, the arrows, and the
+	 * month chips just change which month's weeks the navigator lists.
+	 */
+	jumpToArchiveHeading(headingText) {
+		const existingLeaf = this.app.workspace
+			.getLeavesOfType('markdown')
+			.find((l) => l.view && l.view.file && l.view.file.path === ARCHIVE_PATH);
+		if (existingLeaf) {
+			this.app.workspace.revealLeaf(existingLeaf);
+			existingLeaf.openFile(existingLeaf.view.file, { eState: { subpath: '#' + headingText } });
+			return;
+		}
+		this.app.workspace.openLinkText('#' + headingText, ARCHIVE_PATH, false);
+	}
+
+	/**
+	 * Folds every `### Week ...` heading down to just its heading line while
+	 * leaving `## <Month>` and the note's own `# Todo Archive History`
+	 * expanded, for the navigator's "Close Dropdown" button. Uses the public
+	 * `Editor.exec` command names (`unfoldAll` then `toggleFold` per week
+	 * line), not Obsidian's `editor:fold-all` command, since that folds
+	 * every heading level and the ask here is Weeks only.
+	 */
+	closeAllArchiveDropdowns() {
+		const leaf = this.app.workspace
+			.getLeavesOfType('markdown')
+			.find((l) => l.view && l.view.file && l.view.file.path === ARCHIVE_PATH);
+		const editor = leaf && leaf.view && leaf.view.editor;
+		if (!editor) {
+			new Notice('[work-dashboard] could not fold weeks: 20.05 is not open in an editable view');
+			return;
+		}
+
+		editor.exec('unfoldAll'); // deterministic starting point so toggleFold below always folds, never unfolds
+		const lines = editor.getValue().split('\n');
+		lines.forEach((line, i) => {
+			if (line.startsWith('### ')) {
+				editor.setCursor({ line: i, ch: 0 });
+				editor.exec('toggleFold');
+			}
+		});
+	}
+
+	/**
+	 * Reads 20.02's live This Week / Next Week blocks, imports each, then
+	 * re-serializes and diffs against the original text. Writes nothing.
+	 * Logs a per-week summary to the console and surfaces a pass/fail Notice.
+	 */
+	async dryRunImport() {
+		const file = this.app.vault.getAbstractFileByPath(WORK_LIST_PATH);
+		if (!file) {
+			new Notice(`[work-dashboard] file not found: ${WORK_LIST_PATH}`);
+			return;
+		}
+		const text = await this.app.vault.read(file);
+		const lines = text.split('\n');
+
+		const headingIndex = (name) => lines.findIndex((l) => l.trim() === name);
+		const thisWeekHeading = headingIndex('## This Week - Work List');
+		const nextWeekHeading = lines.findIndex((l) => l.trim() === '### NEXT Week Todo:');
+		const backlogHeading = headingIndex('## Backlog x Free Time Logistics');
+
+		if (thisWeekHeading === -1 || nextWeekHeading === -1 || backlogHeading === -1) {
+			new Notice('[work-dashboard] dry-run: could not locate This Week / Next Week / Backlog headings');
+			return;
+		}
+
+		// Blocks run from just after the heading up to (not including) the
+		// trailing blank line before the next heading.
+		const thisWeekLines = lines.slice(thisWeekHeading + 1, nextWeekHeading - 1);
+		const nextWeekLines = lines.slice(nextWeekHeading + 1, backlogHeading - 1);
+
+		const anchor = new Date();
+		const results = [];
+		for (const [label, blockLines] of [
+			['thisWeek', thisWeekLines],
+			['nextWeek', nextWeekLines],
+		]) {
+			try {
+				const original = blockLines.join('\n');
+				const parsed = importWeekBlock(blockLines, [], anchor);
+				const reserialized = serializeWeek(parsed, []);
+				const match = reserialized === original;
+				results.push({ label, monday: parsed.monday, note: parsed.note, match });
+				// eslint-disable-next-line no-console
+				console.log(`[work-dashboard] dry-run ${label}:`, { monday: parsed.monday, note: parsed.note, match });
+				if (!match) {
+					// eslint-disable-next-line no-console
+					console.log(`[work-dashboard] dry-run ${label} original:\n${original}`);
+					// eslint-disable-next-line no-console
+					console.log(`[work-dashboard] dry-run ${label} reserialized:\n${reserialized}`);
+				}
+			} catch (err) {
+				results.push({ label, error: err.message });
+				// eslint-disable-next-line no-console
+				console.error(`[work-dashboard] dry-run ${label} failed:`, err);
+			}
+		}
+
+		const allOk = results.every((r) => r.match === true);
+		new Notice(
+			allOk
+				? '[work-dashboard] dry-run import: byte-identical round trip for This Week and Next Week'
+				: '[work-dashboard] dry-run import: MISMATCH, see console for details'
+		);
+	}
+
+	/**
+	 * Entry point for the work-heatmap fence. Owns the view-only
+	 * `{ view, cursor, mode }` closure (none of it persisted — see the
+	 * heatmap section header comment) plus the render cache a grid needs
+	 * regardless of live updates: `cellRefs` (this render's visible
+	 * date-key -> cell element map), `dayMap` (this render's cached
+	 * `bucketByDay` result), and `maxInView` (the color ramp's current
+	 * denominator). The whole `widget` object is registered in
+	 * `this.heatmapWidgets` so `notifyCompletionChange` can reach it, and
+	 * unregistered via a `MarkdownRenderChild` tied to `ctx` so a closed
+	 * pane or a Live Preview block recycle never leaves a dangling entry
+	 * pointing at a detached container.
+	 */
+	renderHeatmapWidget(el, ctx) {
+		const container = el.createDiv({ cls: 'work-dashboard work-heatmap-widget' });
+		// Phase 8: one reusable tooltip element per widget, a sibling of
+		// `container` rather than a child of it, since `renderHeatmapBody`
+		// calls `container.empty()` on every render/navigation and the
+		// tooltip must survive that.
+		// Appended to the document body, not to `el`, because Obsidian's
+		// Live Preview and Reading view wrap note content in scrollable
+		// ancestors that carry a CSS `transform` (used for virtualization),
+		// which makes `position: fixed` track that ancestor's scroll
+		// instead of the real viewport — the farther the note is scrolled,
+		// the bigger the drift between the tooltip and the hovered cell.
+		// `ownerDocument` (not the bare global `document`) so this still
+		// works correctly if the block is open in a popout window.
+		const tooltipEl = el.ownerDocument.body.createDiv({ cls: 'work-heatmap-tooltip' });
+		tooltipEl.style.display = 'none';
+		const widget = {
+			state: { view: 'year', cursor: new Date(), mode: 'grid' },
+			container,
+			tooltipEl,
+			cellRefs: new Map(),
+			dayMap: null,
+			maxInView: 0,
+			// Phase 9/10 extension point: `renderHeatmapBody` resets this to
+			// a fresh array on every full render, and each sub-renderer
+			// (grid, stats, graph) pushes its own refresh function onto it.
+			// `widget.refresh` itself never changes — it just fans a
+			// dispatch out to whatever is currently registered — so this
+			// is the one place later phases hook in without reopening
+			// Phase 5's dispatcher.
+			refreshers: [],
+		};
+		widget.rerender = () => this.renderHeatmapBody(widget);
+		widget.refresh = (changedDateKeys) => {
+			for (const fn of widget.refreshers) fn(changedDateKeys);
+		};
+
+		this.heatmapWidgets.add(widget);
+		const child = new MarkdownRenderChild(container);
+		child.onunload = () => {
+			this.heatmapWidgets.delete(widget);
+			tooltipEl.remove();
+		};
+		ctx.addChild(child);
+
+		widget.rerender();
+	}
+
+	/**
+	 * Rebuilds one heatmap widget from scratch: header (Current Heatmap /
+	 * ‹ / title / › / View Option / Tag Menu / Switch Graph), a fresh
+	 * `bucketByDay` pass scoped to the active tag filter, and the grid for
+	 * the active view. Called on every navigation and on the Phase 5
+	 * rebuild path (a toggle that sets a new in-view maximum); a plain
+	 * single-cell restyle never calls this.
+	 */
+	renderHeatmapBody(widget) {
+		const { container, state } = widget;
+		container.empty();
+		widget.cellRefs = new Map();
+		this.hideHeatmapTooltip(widget); // the old cells are about to be destroyed
+
+		const scheme = (this.data.heatmap && this.data.heatmap.colorScheme) || 'lime';
+		container.toggleClass('work-heatmap-scheme-ice', scheme === 'ice');
+		container.toggleClass('work-heatmap-scheme-lime', scheme !== 'ice');
+
+		const header = container.createDiv({ cls: 'work-heatmap-header' });
+
+		const currentBtn = header.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Current Heatmap' });
+		currentBtn.addEventListener('click', () => {
+			state.cursor = new Date();
+			widget.rerender();
+		});
+
+		const nav = header.createDiv({ cls: 'work-heatmap-nav' });
+		const prevBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '‹' });
+		const titleEl = nav.createDiv({
+			cls: 'work-heatmap-title',
+			text: heatmapTitleFor(state.view, state.cursor),
+			attr: { title: 'Click to jump to a specific period' },
+		});
+		titleEl.addEventListener('click', () => {
+			new HeatmapPeriodPickerModal(this.app, this, state.view, state.cursor, (date) => {
+				state.cursor = date;
+				widget.rerender();
+			}).open();
+		});
+		const nextBtn = nav.createEl('button', { cls: 'work-btn work-btn-ghost', text: '›' });
+		prevBtn.addEventListener('click', () => {
+			state.cursor = stepHeatmapCursor(state.view, state.cursor, -1);
+			widget.rerender();
+		});
+		nextBtn.addEventListener('click', () => {
+			state.cursor = stepHeatmapCursor(state.view, state.cursor, 1);
+			widget.rerender();
+		});
+
+		const viewSelect = nav.createEl('select', { cls: 'work-tm-select work-heatmap-view-select' });
+		for (const view of ['week', 'month', 'year']) {
+			viewSelect.createEl('option', { value: view, text: view[0].toUpperCase() + view.slice(1) });
+		}
+		viewSelect.value = state.view;
+		viewSelect.addEventListener('change', () => {
+			const newView = viewSelect.value;
+			const fromLevel = HEATMAP_VIEW_LEVEL[state.view];
+			const toLevel = HEATMAP_VIEW_LEVEL[newView];
+			if (toLevel < fromLevel) {
+				state.cursor = narrowHeatmapCursor(state.view, state.cursor);
+			}
+			// Widening (toLevel > fromLevel) moves to the period containing
+			// the cursor by definition, so the cursor itself is left alone.
+			state.view = newView;
+			widget.rerender();
+		});
+
+		const headerRight = header.createDiv({ cls: 'work-heatmap-header-right' });
+		const tagMenuBtn = headerRight.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Tag Menu' });
+		tagMenuBtn.addEventListener('click', () => {
+			new HeatmapTagMenuModal(this.app, this, () => widget.rerender()).open();
+		});
+		const switchGraphBtn = headerRight.createEl('button', { cls: 'work-btn work-btn-ghost', text: '' });
+		switchGraphBtn.setText(state.mode === 'grid' ? 'Switch to Graph' : 'Switch to Grid');
+		switchGraphBtn.addEventListener('click', () => {
+			state.mode = state.mode === 'grid' ? 'graph' : 'grid';
+			widget.rerender();
+		});
+
+		const tagSet = this.heatmapTagSet();
+		widget.dayMap = bucketByDay(this.data.completions, tagSet, null);
+		const range = heatmapViewRange(state.view, state.cursor);
+		widget.maxInView = maxCountInRange(widget.dayMap, range.start, range.end);
+
+		// Reset the Phase 5 extension point: each sub-renderer below pushes
+		// its own refresh function on top of this fresh array. The grid's
+		// is registered unconditionally (it self-guards on `state.mode`
+		// inside `refreshHeatmapWidget`, same convention the Phase 10 graph
+		// refresher follows for its own mode check).
+		widget.refreshers = [(changedDateKeys) => this.refreshHeatmapWidget(widget, changedDateKeys)];
+
+		const body = container.createDiv({ cls: 'work-heatmap-body' });
+		if (state.mode === 'graph') {
+			this.renderHeatmapGraph(widget, body);
+		} else if (state.view === 'year') {
+			this.renderHeatmapYearGrid(widget, body);
+			this.attachHeatmapInteractions(widget, body);
+		} else if (state.view === 'month') {
+			this.renderHeatmapMonthGrid(widget, body);
+			this.attachHeatmapInteractions(widget, body);
+		} else {
+			this.renderHeatmapWeekGrid(widget, body);
+			this.attachHeatmapInteractions(widget, body);
+		}
+
+		this.renderHeatmapStats(widget, container);
+	}
+
+	/**
+	 * Renders the year view: 53 Sunday-start columns x 7 rows, month labels
+	 * across the top (one per column where the grid crosses into a new
+	 * month), Sun/Tue/Thu row labels on the left, cells colored from
+	 * `widget.dayMap` via `heatmapLevel`. Every in-range cell is recorded
+	 * in `widget.cellRefs` keyed by its local date so Phase 5 can restyle
+	 * it directly without walking the DOM.
+	 */
+	renderHeatmapYearGrid(widget, container) {
+		const year = widget.state.cursor.getFullYear();
+		const matrix = getYearMatrix(year);
+		const todayKey = isoDateLocal(new Date());
+
+		const wrap = container.createDiv({ cls: 'work-heatmap-year-wrap' });
+
+		const monthsRow = wrap.createDiv({ cls: 'work-heatmap-year-months' });
+		monthsRow.createDiv({ cls: 'work-heatmap-year-corner' });
+		let lastMonth = -1;
+		for (const week of matrix) {
+			const label = monthsRow.createDiv({ cls: 'work-heatmap-year-month-label' });
+			const first = week.find((cell) => cell.inRange);
+			if (first && first.date.getMonth() !== lastMonth) {
+				label.setText(MONTH_NAMES[first.date.getMonth()].slice(0, 3));
+				lastMonth = first.date.getMonth();
+			}
+		}
+
+		const body = wrap.createDiv({ cls: 'work-heatmap-year-body' });
+		const weekdayCol = body.createDiv({ cls: 'work-heatmap-year-weekday-labels' });
+		for (let row = 0; row < 7; row++) {
+			const lbl = weekdayCol.createDiv({ cls: 'work-heatmap-year-weekday-label' });
+			if (row === 0 || row === 2 || row === 4) lbl.setText(WEEKDAY_SHORT_LABELS[row]);
+		}
+
+		const grid = body.createDiv({ cls: 'work-heatmap-year-grid' });
+		for (const week of matrix) {
+			for (const { date, inRange } of week) {
+				const cell = grid.createDiv({ cls: 'work-heatmap-cell work-heatmap-year-cell' });
+				if (!inRange) {
+					cell.addClass('is-out-of-range');
+					continue;
+				}
+				const dateKey = isoDateLocal(date);
+				const level = heatmapLevel(dayTotalFromMap(widget.dayMap, dateKey), widget.maxInView);
+				cell.addClass(`hm-level-${level}`);
+				if (dateKey === todayKey) cell.addClass('is-today');
+				cell.dataset.heatmapDate = dateKey;
+				widget.cellRefs.set(dateKey, cell);
+			}
+		}
+	}
+
+	/**
+	 * Renders the month view: a fixed 42-cell Sunday-start grid from the
+	 * shared `getMonthMatrix` (the same one the calendar widget uses), with
+	 * a date number per cell, colored the same way as the year grid. Days
+	 * outside the active month are dimmed (`is-other-month`, matching the
+	 * calendar widget's own convention) but still counted and colorable,
+	 * since they are real days that may carry real completions.
+	 */
+	renderHeatmapMonthGrid(widget, container) {
+		const { cursor } = widget.state;
+		const matrix = getMonthMatrix(cursor.getFullYear(), cursor.getMonth());
+		const todayKey = isoDateLocal(new Date());
+
+		const weekdayRow = container.createDiv({ cls: 'work-heatmap-month-weekdays' });
+		for (const label of WEEKDAY_SHORT_LABELS) {
+			weekdayRow.createDiv({ cls: 'work-heatmap-month-weekday', text: label });
+		}
+
+		const grid = container.createDiv({ cls: 'work-heatmap-month-grid' });
+		for (const date of matrix) {
+			const cell = grid.createDiv({ cls: 'work-heatmap-cell work-heatmap-month-cell' });
+			if (date.getMonth() !== cursor.getMonth()) cell.addClass('is-other-month');
+			cell.createDiv({ cls: 'work-heatmap-month-cell-date', text: String(date.getDate()) });
+
+			const dateKey = isoDateLocal(date);
+			const level = heatmapLevel(dayTotalFromMap(widget.dayMap, dateKey), widget.maxInView);
+			cell.addClass(`hm-level-${level}`);
+			if (dateKey === todayKey) cell.addClass('is-today');
+			cell.dataset.heatmapDate = dateKey;
+			widget.cellRefs.set(dateKey, cell);
+		}
+	}
+
+	/** Renders the week view: 7 large Sunday-start cells in one row, each showing its weekday name and "MM.DD" date, colored the same way as the other two grids. */
+	renderHeatmapWeekGrid(widget, container) {
+		const start = startOfWeekLocal(widget.state.cursor);
+		const todayKey = isoDateLocal(new Date());
+
+		const grid = container.createDiv({ cls: 'work-heatmap-week-grid' });
+		for (let i = 0; i < 7; i++) {
+			const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+			const dateKey = isoDateLocal(date);
+
+			const cell = grid.createDiv({ cls: 'work-heatmap-cell work-heatmap-week-cell' });
+			cell.createDiv({ cls: 'work-heatmap-week-cell-weekday', text: WEEKDAY_SHORT_LABELS[i] });
+			cell.createDiv({ cls: 'work-heatmap-week-cell-date', text: formatMonthDayLocal(date) });
+
+			const level = heatmapLevel(dayTotalFromMap(widget.dayMap, dateKey), widget.maxInView);
+			cell.addClass(`hm-level-${level}`);
+			if (dateKey === todayKey) cell.addClass('is-today');
+			cell.dataset.heatmapDate = dateKey;
+			widget.cellRefs.set(dateKey, cell);
+		}
+	}
+
+	/**
+	 * Phase 10 Switch Graph body: a hand-rolled inline SVG line chart, one
+	 * polyline per enabled tag, X always hour-of-day 0-23 EST, Y average
+	 * completions per day over the active view's range. Drawn for every
+	 * currently-enabled tag unconditionally (a tag with nothing in range
+	 * still gets a flat baseline polyline) rather than only tags with data,
+	 * which is what makes `refreshHeatmapGraph` a pure in-place points
+	 * rewrite: the set of lines never changes on a toggle, only their
+	 * values, so there is never a line to add or remove outside of a full
+	 * `widget.rerender()` (view/cursor/tag-filter change).
+	 */
+	renderHeatmapGraph(widget, container) {
+		const { view, cursor } = widget.state;
+		const range = heatmapViewRange(view, cursor);
+		const epochRange = heatmapGraphEpochRange(range);
+		const dayCount = heatmapGraphDayCount(range);
+		const tagSet = this.heatmapTagSet();
+		const enabledTags = [...(this.data.tags || []), ...(this.data.retiredTags || [])].filter((tag) =>
+			heatmapTagEnabled(this.data.heatmap, tag.id)
+		);
+
+		const hourMap = bucketByHour(this.data.completions, tagSet, epochRange);
+		const series = enabledTags.map((tag) => {
+			const perHour = hourMap.get(tag.id) || new Map();
+			const values = [];
+			for (let h = 0; h < 24; h++) values.push((perHour.get(h) || 0) / dayCount);
+			return { tag, values };
+		});
+
+		widget.graphEpochRange = epochRange;
+		widget.graphDayCount = dayCount;
+		widget.graphSeries = series;
+		widget.graphPolylines = new Map();
+
+		const hasData = series.some((s) => s.values.some((v) => v > 0));
+		if (!hasData) {
+			container.createDiv({ cls: 'work-heatmap-graph-empty', text: 'No tagged completions in this view.' });
+			widget.refreshers.push((changedDateKeys) => this.refreshHeatmapGraph(widget, changedDateKeys));
+			return;
+		}
+
+		const rawMax = Math.max(0, ...series.flatMap((s) => s.values));
+		widget.graphYMax = heatmapGraphYMax(rawMax);
+
+		const wrap = container.createDiv({ cls: 'work-heatmap-graph-wrap' });
+		const svg = wrap.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('viewBox', `0 0 ${HEATMAP_GRAPH_VB_W} ${HEATMAP_GRAPH_VB_H}`);
+		svg.setAttribute('class', 'work-heatmap-graph-svg');
+		wrap.appendChild(svg);
+
+		const svgEl = (tag, attrs) => {
+			const node = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', tag);
+			for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+			return node;
+		};
+
+		const plotBottom = HEATMAP_GRAPH_PAD.top + heatmapGraphPlotHeight();
+		// axes
+		svg.appendChild(
+			svgEl('line', {
+				x1: HEATMAP_GRAPH_PAD.left,
+				y1: HEATMAP_GRAPH_PAD.top,
+				x2: HEATMAP_GRAPH_PAD.left,
+				y2: plotBottom,
+				class: 'work-heatmap-graph-axis',
+			})
+		);
+		svg.appendChild(
+			svgEl('line', {
+				x1: HEATMAP_GRAPH_PAD.left,
+				y1: plotBottom,
+				x2: HEATMAP_GRAPH_PAD.left + heatmapGraphPlotWidth(),
+				y2: plotBottom,
+				class: 'work-heatmap-graph-axis',
+			})
+		);
+		// x ticks: 00/06/12/18/23
+		for (const hour of HEATMAP_GRAPH_TICK_HOURS) {
+			const x = heatmapGraphX(hour);
+			svg.appendChild(svgEl('line', { x1: x, y1: plotBottom, x2: x, y2: plotBottom + 4, class: 'work-heatmap-graph-axis' }));
+			const label = svgEl('text', { x, y: plotBottom + 16, class: 'work-heatmap-graph-tick-label', 'text-anchor': 'middle' });
+			label.textContent = pad2(hour);
+			svg.appendChild(label);
+		}
+		// y ticks: 0 and the rounded upper bound
+		for (const value of [0, widget.graphYMax]) {
+			const y = heatmapGraphY(value, widget.graphYMax);
+			svg.appendChild(
+				svgEl('line', {
+					x1: HEATMAP_GRAPH_PAD.left,
+					y1: y,
+					x2: HEATMAP_GRAPH_PAD.left + heatmapGraphPlotWidth(),
+					y2: y,
+					class: 'work-heatmap-graph-gridline',
+				})
+			);
+			const label = svgEl('text', {
+				x: HEATMAP_GRAPH_PAD.left - 6,
+				y: y + 3,
+				class: 'work-heatmap-graph-tick-label',
+				'text-anchor': 'end',
+			});
+			label.textContent = value.toFixed(1);
+			svg.appendChild(label);
+		}
+
+		// axis titles
+		const xTitle = svgEl('text', {
+			x: HEATMAP_GRAPH_PAD.left + heatmapGraphPlotWidth() / 2,
+			y: HEATMAP_GRAPH_VB_H - 4,
+			class: 'work-heatmap-graph-axis-title',
+			'text-anchor': 'middle',
+		});
+		xTitle.textContent = 'Hour of Day (EST)';
+		svg.appendChild(xTitle);
+
+		const yTitleCenter = HEATMAP_GRAPH_PAD.top + heatmapGraphPlotHeight() / 2;
+		const yTitle = svgEl('text', {
+			x: 12,
+			y: yTitleCenter,
+			class: 'work-heatmap-graph-axis-title',
+			'text-anchor': 'middle',
+			transform: `rotate(-90 12 ${yTitleCenter})`,
+		});
+		yTitle.textContent = 'Avg. Completions per Day';
+		svg.appendChild(yTitle);
+
+		for (const s of series) {
+			const line = svgEl('polyline', {
+				points: heatmapGraphPointsAttr(s.values, widget.graphYMax),
+				class: 'work-heatmap-graph-line',
+			});
+			line.style.stroke = s.tag.color;
+			svg.appendChild(line);
+			widget.graphPolylines.set(s.tag.id, line);
+		}
+
+		// Hover guide line and per-series dots, hidden until the first
+		// mousemove: one reusable element each, moved and shown/hidden on
+		// hover rather than created per hour, matching the grid's "no
+		// per-cell DOM churn" convention.
+		const guideLine = svgEl('line', {
+			x1: HEATMAP_GRAPH_PAD.left,
+			y1: HEATMAP_GRAPH_PAD.top,
+			x2: HEATMAP_GRAPH_PAD.left,
+			y2: plotBottom,
+			class: 'work-heatmap-graph-guideline',
+		});
+		guideLine.style.display = 'none';
+		svg.appendChild(guideLine);
+		widget.graphGuideLine = guideLine;
+
+		widget.graphDots = new Map();
+		for (const s of series) {
+			const dot = svgEl('circle', { r: 3, class: 'work-heatmap-graph-dot' });
+			dot.style.fill = s.tag.color;
+			dot.style.display = 'none';
+			svg.appendChild(dot);
+			widget.graphDots.set(s.tag.id, dot);
+		}
+		widget.graphSvg = svg;
+		this.attachHeatmapGraphHover(widget, svg);
+
+		const legend = wrap.createDiv({ cls: 'work-heatmap-graph-legend' });
+		for (const s of series) {
+			const entry = legend.createDiv({ cls: 'work-heatmap-graph-legend-entry' });
+			const swatch = entry.createDiv({ cls: 'work-tm-tag-swatch' });
+			swatch.style.backgroundColor = s.tag.color;
+			entry.createSpan({ text: s.tag.name });
+		}
+
+		widget.refreshers.push((changedDateKeys) => this.refreshHeatmapGraph(widget, changedDateKeys));
+	}
+
+	/**
+	 * Wires hover on the graph's own `svg` (not a delegated ancestor,
+	 * since the grid's delegation pattern was about avoiding per-cell
+	 * listeners — there is exactly one `svg` per graph render, so binding
+	 * directly to it is already the minimal-listener form). `mousemove`
+	 * resolves the cursor's x position to the nearest whole hour (0-23)
+	 * and calls `showHeatmapGraphHover`; `mouseleave` (not `mouseout`,
+	 * since it does not bubble and fires exactly once when the pointer
+	 * truly leaves the chart, including through a child shape) hides it.
+	 */
+	attachHeatmapGraphHover(widget, svg) {
+		const plotLeft = HEATMAP_GRAPH_PAD.left;
+		const plotWidth = heatmapGraphPlotWidth();
+		svg.addEventListener('mousemove', (e) => {
+			const rect = svg.getBoundingClientRect();
+			if (!rect.width) return;
+			// `svg` scales uniformly via `viewBox` + CSS `width: 100%; height:
+			// auto`, so one scale factor converts a client-pixel x into the
+			// viewBox's own coordinate space.
+			const scaleX = HEATMAP_GRAPH_VB_W / rect.width;
+			const xInViewBox = (e.clientX - rect.left) * scaleX;
+			const frac = (xInViewBox - plotLeft) / plotWidth;
+			if (frac < -0.05 || frac > 1.05) {
+				this.hideHeatmapGraphHover(widget);
+				return;
+			}
+			const hour = Math.max(0, Math.min(23, Math.round(frac * 23)));
+			this.showHeatmapGraphHover(widget, hour, e.clientX, e.clientY);
+		});
+		svg.addEventListener('mouseleave', () => this.hideHeatmapGraphHover(widget));
+	}
+
+	/**
+	 * Moves the guide line and every series' dot to `hour`, fills the
+	 * widget's one reusable tooltip (shared with the grid's Phase 8
+	 * tooltip — the two modes are never both visible at once) with that
+	 * hour's per-tag averages plus a total, and positions it near the
+	 * cursor. This is the "gain insight from hovering" entry point: every
+	 * enabled tag's row is shown, even a flat 0.00, so the tooltip's shape
+	 * stays stable as the cursor sweeps across hours.
+	 */
+	showHeatmapGraphHover(widget, hour, clientX, clientY) {
+		const x = heatmapGraphX(hour);
+		widget.graphGuideLine.setAttribute('x1', x);
+		widget.graphGuideLine.setAttribute('x2', x);
+		widget.graphGuideLine.style.display = 'block';
+
+		let total = 0;
+		for (const s of widget.graphSeries) {
+			const dot = widget.graphDots.get(s.tag.id);
+			const value = s.values[hour];
+			total += value;
+			if (!dot) continue;
+			dot.setAttribute('cx', x);
+			dot.setAttribute('cy', heatmapGraphY(value, widget.graphYMax));
+			dot.style.display = 'block';
+		}
+
+		const tooltip = widget.tooltipEl;
+		tooltip.empty();
+		tooltip.createDiv({ cls: 'work-heatmap-tooltip-date', text: `${formatHeatmapHourLabel(hour)} EST` });
+
+		const totalRow = tooltip.createDiv({ cls: 'work-heatmap-tooltip-row work-heatmap-tooltip-total' });
+		totalRow.createSpan({ text: 'Total' });
+		totalRow.createSpan({ text: total.toFixed(2) });
+
+		for (const s of widget.graphSeries) {
+			const row = tooltip.createDiv({ cls: 'work-heatmap-tooltip-row' });
+			const swatch = row.createDiv({ cls: 'work-tm-tag-swatch' });
+			swatch.style.backgroundColor = s.tag.color;
+			row.createSpan({ cls: 'work-heatmap-tooltip-tag-name', text: s.tag.name });
+			row.createSpan({ text: s.values[hour].toFixed(2) });
+		}
+
+		this.positionHeatmapTooltipAtPoint(tooltip, clientX, clientY);
+	}
+
+	/** Hides the guide line, every series' dot, and the shared tooltip — the graph-mode counterpart to `hideHeatmapTooltip`. */
+	hideHeatmapGraphHover(widget) {
+		if (widget.graphGuideLine) widget.graphGuideLine.style.display = 'none';
+		if (widget.graphDots) for (const dot of widget.graphDots.values()) dot.style.display = 'none';
+		this.hideHeatmapTooltip(widget);
+	}
+
+	/**
+	 * Point-anchored counterpart to `positionHeatmapTooltip` (which anchors
+	 * to a grid cell's rect): places the tooltip just to the right of
+	 * `(clientX, clientY)`, flipping to the left and clamping within the
+	 * viewport near any edge, the same edge-aware approach Phase 8 already
+	 * established for the grid's cell-anchored tooltip.
+	 */
+	positionHeatmapTooltipAtPoint(tooltip, clientX, clientY) {
+		const margin = 10;
+		const offset = 14;
+		tooltip.style.visibility = 'hidden';
+		tooltip.style.display = 'block';
+		tooltip.style.left = '0px';
+		tooltip.style.top = '0px';
+
+		const tipRect = tooltip.getBoundingClientRect();
+		const viewportW = tooltip.ownerDocument.defaultView.innerWidth;
+		const viewportH = tooltip.ownerDocument.defaultView.innerHeight;
+
+		let left = clientX + offset;
+		if (left + tipRect.width > viewportW - margin) {
+			left = clientX - offset - tipRect.width;
+		}
+		left = Math.max(margin, Math.min(left, viewportW - tipRect.width - margin));
+
+		let top = clientY - tipRect.height / 2;
+		top = Math.max(margin, Math.min(top, viewportH - tipRect.height - margin));
+
+		tooltip.style.left = `${left}px`;
+		tooltip.style.top = `${top}px`;
+		tooltip.style.visibility = 'visible';
+	}
+
+	/**
+	 * Phase 5 live-update entry point for the graph: self-guards on mode
+	 * and on whether any changed date key actually falls inside the
+	 * graph's current epoch range, then recomputes every series from the
+	 * master log (cheap — bounded by the same `bucketByHour` pass the
+	 * initial render already pays for) and rewrites each polyline's
+	 * `points` attribute in place. The Y bound is only rescaled, via a
+	 * full `widget.rerender()`, when the new data would exceed it — the
+	 * same "rare new-record falls back to a full rebuild" pattern
+	 * `refreshHeatmapWidget` already uses for the grid.
+	 */
+	refreshHeatmapGraph(widget, changedDateKeys) {
+		if (widget.state.mode !== 'graph' || !widget.graphEpochRange) return;
+		const inView = [...changedDateKeys].some((dateKey) => {
+			const ts = parseLocalDateKey(dateKey).getTime();
+			return ts >= widget.graphEpochRange.start && ts <= widget.graphEpochRange.end;
+		});
+		if (!inView) return;
+
+		const tagSet = this.heatmapTagSet();
+		const hourMap = bucketByHour(this.data.completions, tagSet, widget.graphEpochRange);
+		let newRawMax = 0;
+		for (const s of widget.graphSeries) {
+			const perHour = hourMap.get(s.tag.id) || new Map();
+			s.values = [];
+			for (let h = 0; h < 24; h++) {
+				const v = (perHour.get(h) || 0) / widget.graphDayCount;
+				s.values.push(v);
+				if (v > newRawMax) newRawMax = v;
+			}
+		}
+
+		const hadData = widget.graphPolylines && widget.graphPolylines.size > 0;
+		const hasData = widget.graphSeries.some((s) => s.values.some((v) => v > 0));
+		if (hasData !== hadData || heatmapGraphYMax(newRawMax) > widget.graphYMax) {
+			widget.rerender();
+			return;
+		}
+
+		for (const s of widget.graphSeries) {
+			const line = widget.graphPolylines.get(s.tag.id);
+			if (line) line.setAttribute('points', heatmapGraphPointsAttr(s.values, widget.graphYMax));
+		}
+	}
+
+	/**
+	 * Stats line under the grid/graph: daily average, days active, longest
+	 * streak, current streak, for the active view and tag filter. Numbers
+	 * come straight from `computeHeatmapStats` against `widget.dayMap`
+	 * (already bucketed for this render, unranged) — no separate pass over
+	 * `data.completions`. Registers its own refresh with the Phase 5
+	 * dispatcher: a toggle recomputes all four numbers from the widget's
+	 * already-updated `dayMap`, which is cheap enough (at most one
+	 * view's-worth of day lookups) to do unconditionally rather than try
+	 * to diff which number actually changed.
+	 */
+	renderHeatmapStats(widget, container) {
+		const stats = container.createDiv({ cls: 'work-heatmap-stats' });
+		const fields = [
+			{ key: 'dailyAverage', label: 'Daily Average' },
+			{ key: 'daysActive', label: 'Days Active' },
+			{ key: 'longestStreak', label: 'Longest Streak' },
+			{ key: 'currentStreak', label: 'Current Streak' },
+		];
+		const valueEls = {};
+		for (const { key, label } of fields) {
+			const item = stats.createDiv({ cls: 'work-heatmap-stat' });
+			valueEls[key] = item.createDiv({ cls: 'work-heatmap-stat-value' });
+			item.createDiv({ cls: 'work-heatmap-stat-label', text: label });
+		}
+
+		const apply = () => {
+			const s = computeHeatmapStats(widget.dayMap, widget.state.view, widget.state.cursor);
+			valueEls.dailyAverage.setText(s.dailyAverage.toFixed(1));
+			valueEls.daysActive.setText(String(s.daysActive));
+			valueEls.longestStreak.setText(`${s.longestStreak}d`);
+			valueEls.currentStreak.setText(`${s.currentStreak}d`);
+		};
+		apply();
+		widget.refreshers.push(() => apply());
+	}
+
+	/**
+	 * Phase 5 live-update entry point, called by `notifyCompletionChange`
+	 * with the set of EST date keys a just-processed toggle affected.
+	 * Dates outside the widget's current view are ignored outright. For
+	 * dates in view, each one's entry in the widget's own cached `dayMap`
+	 * is recomputed directly from the master log (`dayTotalsFor`, not a
+	 * full `bucketByDay` re-bucket) and, if no changed day exceeds the
+	 * view's current maximum, the affected cells are restyled in place.
+	 * A new maximum shifts every other cell's level too, so that rare case
+	 * falls back to a full `rerender()` instead of trying to patch around
+	 * it — bounded by the same work the initial render already does.
+	 *
+	 * Extension point: Phase 9's stats line and Phase 10's graph register
+	 * their own refresh in their own phase; this method only ever touches
+	 * the grid cells, so neither later phase has to reopen it.
+	 */
+	refreshHeatmapWidget(widget, changedDateKeys) {
+		if (!widget.dayMap || widget.state.mode !== 'grid') return;
+
+		const range = heatmapViewRange(widget.state.view, widget.state.cursor);
+		const tagSet = this.heatmapTagSet();
+
+		const inViewKeys = [];
+		for (const dateKey of changedDateKeys) {
+			const date = parseLocalDateKey(dateKey);
+			if (date < range.start || date > range.end) continue;
+			widget.dayMap.set(dateKey, dayTotalsFor(this.data.completions, tagSet, dateKey));
+			inViewKeys.push(dateKey);
+		}
+		if (!inViewKeys.length) return;
+
+		let newMax = widget.maxInView;
+		for (const dateKey of inViewKeys) {
+			const total = dayTotalFromMap(widget.dayMap, dateKey);
+			if (total > newMax) newMax = total;
+		}
+
+		if (newMax > widget.maxInView) {
+			widget.rerender();
+			return;
+		}
+
+		for (const dateKey of inViewKeys) {
+			const cell = widget.cellRefs.get(dateKey);
+			if (!cell) continue;
+			for (let level = 0; level <= 5; level++) cell.removeClass(`hm-level-${level}`);
+			cell.addClass(`hm-level-${heatmapLevel(dayTotalFromMap(widget.dayMap, dateKey), widget.maxInView)}`);
+		}
+	}
+
+	/**
+	 * Phase 8: wires hover-tooltip and click-through for one render of a
+	 * heatmap grid, delegated on `body` rather than bound per cell, so a
+	 * rebuild never has to attach or detach dozens/hundreds of listeners.
+	 * `mouseover`/`mouseout` (not `mouseenter`/`mouseleave`) are used
+	 * specifically because they bubble, which delegation requires.
+	 */
+	attachHeatmapInteractions(widget, body) {
+		body.addEventListener('mouseover', (e) => {
+			const cell = e.target.closest('.work-heatmap-cell');
+			if (!cell || !cell.dataset.heatmapDate) {
+				this.hideHeatmapTooltip(widget);
+				return;
+			}
+			this.showHeatmapTooltip(widget, cell, cell.dataset.heatmapDate);
+		});
+		body.addEventListener('mouseout', (e) => {
+			const related = e.relatedTarget;
+			if (related && body.contains(related)) return;
+			this.hideHeatmapTooltip(widget);
+		});
+		body.addEventListener('click', (e) => {
+			const cell = e.target.closest('.work-heatmap-cell');
+			if (!cell || !cell.dataset.heatmapDate) return;
+			this.handleHeatmapDayClick(cell.dataset.heatmapDate);
+		});
+	}
+
+	/** Fills the widget's one reusable tooltip element with a Total Tasks row plus one row per contributing tag (swatch, name, count) and positions it to the right of `cell`, flipping to the left and clamping within the viewport near any edge. Untagged work never appears, since `widget.dayMap` only ever holds tagged completions. */
+	showHeatmapTooltip(widget, cell, dateKey) {
+		const tooltip = widget.tooltipEl;
+		tooltip.empty();
+
+		const perTag = widget.dayMap.get(dateKey) || new Map();
+		let total = 0;
+		for (const count of perTag.values()) total += count;
+
+		tooltip.createDiv({ cls: 'work-heatmap-tooltip-date', text: formatDisplayDate(dateKey) });
+
+		const totalRow = tooltip.createDiv({ cls: 'work-heatmap-tooltip-row work-heatmap-tooltip-total' });
+		totalRow.createSpan({ text: 'Total Tasks' });
+		totalRow.createSpan({ text: String(total) });
+
+		for (const [tagId, count] of perTag.entries()) {
+			const tag = this.resolveTag(tagId);
+			const row = tooltip.createDiv({ cls: 'work-heatmap-tooltip-row' });
+			const swatch = row.createDiv({ cls: 'work-tm-tag-swatch' });
+			swatch.style.backgroundColor = tag ? tag.color : 'var(--background-modifier-border)';
+			row.createSpan({ cls: 'work-heatmap-tooltip-tag-name', text: tag ? tag.name : 'Unknown tag' });
+			row.createSpan({ text: String(count) });
+		}
+
+		this.positionHeatmapTooltip(tooltip, cell);
+	}
+
+	/**
+	 * Places `tooltip` to the right of `cell`, vertically centered on it —
+	 * scaling to however tall the tag list made it, since it is measured
+	 * after being filled, not assumed to be a fixed size. Flips to the
+	 * cell's left side if the right side would run past the viewport edge,
+	 * and clamps top/left so a day near the end of a month or week row
+	 * never gets cropped at the top, bottom, left, or right of the screen.
+	 */
+	positionHeatmapTooltip(tooltip, cell) {
+		const margin = 10;
+		// Measured off-screen first: visibility (not display) hidden keeps
+		// it laid out so `getBoundingClientRect` reports its real size,
+		// including however many tag rows this day added.
+		tooltip.style.visibility = 'hidden';
+		tooltip.style.display = 'block';
+		tooltip.style.left = '0px';
+		tooltip.style.top = '0px';
+
+		const cellRect = cell.getBoundingClientRect();
+		const tipRect = tooltip.getBoundingClientRect();
+		const viewportW = tooltip.ownerDocument.defaultView.innerWidth;
+		const viewportH = tooltip.ownerDocument.defaultView.innerHeight;
+
+		let left = cellRect.right + margin;
+		if (left + tipRect.width > viewportW - margin) {
+			// Flip to the cell's left side instead of running off the right edge.
+			left = cellRect.left - margin - tipRect.width;
+		}
+		left = Math.max(margin, Math.min(left, viewportW - tipRect.width - margin));
+
+		let top = cellRect.top + cellRect.height / 2 - tipRect.height / 2;
+		top = Math.max(margin, Math.min(top, viewportH - tipRect.height - margin));
+
+		tooltip.style.left = `${left}px`;
+		tooltip.style.top = `${top}px`;
+		tooltip.style.visibility = 'visible';
+	}
+
+	hideHeatmapTooltip(widget) {
+		if (widget.tooltipEl) widget.tooltipEl.style.display = 'none';
+	}
+
+	/** Whether `dateKey` falls in This Week or Next Week — i.e. it has no archive heading yet, so a click should show a Notice instead of navigating. */
+	heatmapIsLiveWeekDate(dateKey) {
+		return (
+			weekDateKeysFromMonday(this.data.thisWeek.monday).includes(dateKey) ||
+			weekDateKeysFromMonday(this.data.nextWeek.monday).includes(dateKey)
+		);
+	}
+
+	/**
+	 * Click-through for a heatmap day cell: resolves `dateKey` to its
+	 * containing `### Week N - MM.DD - MM.DD` archive heading and jumps
+	 * there, the same `openLinkText` path the archive navigator uses. A day
+	 * still in This Week or Next Week has no heading yet, so it shows a
+	 * Notice instead of navigating.
+	 */
+	async handleHeatmapDayClick(dateKey) {
+		if (this.heatmapIsLiveWeekDate(dateKey)) {
+			new Notice('[work-dashboard] this week is not archived yet');
+			return;
+		}
+		const structure = await this.getArchiveStructure();
+		const heading = findArchiveWeekHeading(structure, dateKey);
+		if (!heading) {
+			new Notice('[work-dashboard] no archived week found for this day');
+			return;
+		}
+		this.jumpToArchiveHeading(heading);
+	}
+};
