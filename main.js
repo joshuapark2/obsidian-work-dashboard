@@ -1,4 +1,4 @@
-const { Plugin, Notice, Modal, MarkdownRenderer, MarkdownRenderChild } = require('obsidian');
+const { Plugin, Notice, Modal, MarkdownRenderer, MarkdownRenderChild, TFile } = require('obsidian');
 
 /**
  * Work Dashboard
@@ -32,6 +32,22 @@ const ARCHIVE_PATH =
 // falls past this year cannot be filed under an existing month heading in
 // this note and instead gets a new "# <year>" section (see insertArchiveEntry).
 const ARCHIVE_NOTE_YEAR = 2026;
+
+/**
+ * Resolves a vault path to a markdown TFile, strictly. A path that matches a
+ * folder, or any non-TFile abstract entry, or doesn't end in `.md`, returns
+ * null instead of an object a caller might mistake for a usable file. This
+ * replaces every bare `getAbstractFileByPath(...)` truthy check in the
+ * plugin (see Phase 1 of docs/plans/community-plugin-and-week-layouts.md):
+ * a path that used to match a folder silently slipped past those checks and
+ * then failed inside `vault.read` with no visible error.
+ */
+function resolveMarkdownFile(vault, path) {
+	if (!path || typeof path !== 'string' || !path.endsWith('.md')) return null;
+	const file = vault.getAbstractFileByPath(path);
+	return file instanceof TFile ? file : null;
+}
+
 const MONTH_NAMES = [
 	'January', 'February', 'March', 'April', 'May', 'June',
 	'July', 'August', 'September', 'October', 'November', 'December',
@@ -2014,6 +2030,10 @@ module.exports = class WorkDashboard extends Plugin {
 		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
 		this.data.schemaVersion = SCHEMA_VERSION;
 		this.saveTimer = null;
+		// Blocks a second Roll Week (or Undo) from starting while one is
+		// still in flight; cleared in a `finally` in both methods. See
+		// Phase 1 of docs/plans/community-plugin-and-week-layouts.md.
+		this.rollInProgress = false;
 		// Phase 5: every live-rendered work-heatmap block registers itself
 		// here so a checkbox toggle can reach across and update it; see
 		// `renderHeatmapWidget` and `notifyCompletionChange`.
@@ -2480,68 +2500,111 @@ module.exports = class WorkDashboard extends Plugin {
 		new RollWeekConfirmModal(this.app, this).open();
 	}
 
+	/** True only when ARCHIVE_PATH resolves to an actual markdown file. Roll Week and Undo both bail without this. */
+	archiveFileReady() {
+		return resolveMarkdownFile(this.app.vault, ARCHIVE_PATH) !== null;
+	}
+
+	/** True only when WORK_LIST_PATH resolves to an actual markdown file. */
+	dashboardFileReady() {
+		return resolveMarkdownFile(this.app.vault, WORK_LIST_PATH) !== null;
+	}
+
 	/**
 	 * Archives This Week into 20.05, promotes Next Week to This Week, and
 	 * seeds a fresh blank Next Week. Snapshots the archive note text plus
 	 * both weeks' data first, so Undo last roll can restore both in one step.
+	 *
+	 * `rollInProgress` blocks a second concurrent call, and the archive
+	 * insertion is computed inside the `vault.process` callback, from the
+	 * text `process` itself hands in, rather than from `archiveTextBefore`
+	 * captured earlier. Computing it before the callback and writing it
+	 * with a plain `vault.modify`/captured string let two overlapping rolls
+	 * each discard the other's insertion while both still advanced
+	 * `thisWeek`/`nextWeek` — the root cause of the Week 49/50 data loss
+	 * this phase rebuilds the fix for.
 	 */
 	async performRollWeek() {
-		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
-		if (!file) {
+		if (this.rollInProgress) {
+			new Notice('[work-dashboard] a roll is already in progress');
+			return;
+		}
+		if (!this.archiveFileReady()) {
 			new Notice(`[work-dashboard] archive file not found: ${ARCHIVE_PATH}`);
 			return;
 		}
 
-		const archiveTextBefore = await this.app.vault.read(file);
-		const snapshot = {
-			archiveText: archiveTextBefore,
-			thisWeek: JSON.parse(JSON.stringify(this.data.thisWeek)),
-			nextWeek: JSON.parse(JSON.stringify(this.data.nextWeek)),
-		};
+		this.rollInProgress = true;
+		try {
+			const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+			if (!file) {
+				new Notice(`[work-dashboard] archive file not found: ${ARCHIVE_PATH}`);
+				return;
+			}
 
-		const { text: newArchiveText, rollover } = insertArchiveEntry(
-			archiveTextBefore,
-			this.data.thisWeek,
-			this.data.tags
-		);
-		await this.app.vault.process(file, () => newArchiveText);
+			const archiveTextBefore = await this.app.vault.read(file);
+			const snapshot = {
+				archiveText: archiveTextBefore,
+				thisWeek: JSON.parse(JSON.stringify(this.data.thisWeek)),
+				nextWeek: JSON.parse(JSON.stringify(this.data.nextWeek)),
+			};
 
-		this.data.undo = snapshot;
-		this.data.thisWeek = this.data.nextWeek;
-		const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
-		this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
+			let rollover = false;
+			await this.app.vault.process(file, (currentText) => {
+				const inserted = insertArchiveEntry(currentText, this.data.thisWeek, this.data.tags);
+				rollover = inserted.rollover;
+				return inserted.text;
+			});
 
-		await this.flushSave();
-		await this.refreshWorkListViews();
+			this.data.undo = snapshot;
+			this.data.thisWeek = this.data.nextWeek;
+			const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
+			this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
 
-		new Notice(
-			rollover
-				? '[work-dashboard] rolled week; archived week fell past the archive note\'s year, filed under a new year heading'
-				: '[work-dashboard] rolled week into archive'
-		);
+			await this.flushSave();
+			await this.refreshWorkListViews();
+
+			new Notice(
+				rollover
+					? '[work-dashboard] rolled week; archived week fell past the archive note\'s year, filed under a new year heading'
+					: '[work-dashboard] rolled week into archive'
+			);
+		} finally {
+			this.rollInProgress = false;
+		}
 	}
 
 	/** Restores both the archive note text and both in-flight weeks from the pre-roll snapshot, then clears it. */
 	async undoLastRoll() {
+		if (this.rollInProgress) {
+			new Notice('[work-dashboard] a roll is already in progress');
+			return;
+		}
+
 		const snapshot = this.data.undo;
 		if (!snapshot) {
 			new Notice('[work-dashboard] nothing to undo');
 			return;
 		}
 
-		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
-		if (file) {
-			await this.app.vault.process(file, () => snapshot.archiveText);
+		this.rollInProgress = true;
+		try {
+			const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+			if (file) {
+				await this.app.vault.process(file, () => snapshot.archiveText);
+			}
+
+			this.data.thisWeek = snapshot.thisWeek;
+			this.data.nextWeek = snapshot.nextWeek;
+			this.data.undo = null;
+
+			await this.flushSave();
+			await this.refreshWorkListViews();
+
+			new Notice('[work-dashboard] last roll undone');
+		} finally {
+			this.rollInProgress = false;
 		}
-
-		this.data.thisWeek = snapshot.thisWeek;
-		this.data.nextWeek = snapshot.nextWeek;
-		this.data.undo = null;
-
-		await this.flushSave();
-		await this.refreshWorkListViews();
-
-		new Notice('[work-dashboard] last roll undone');
 	}
 
 	/** Entry point for the work-archive fence: owns a view-only { selectedMonth, selectedWeekHeading } closure and re-renders just this widget's container on navigation. */
@@ -2554,7 +2617,7 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/** Parses 20.05 into { months } once per mtime, so repeated re-renders between edits never re-scan the file (see PLAN.md Phase 10 performance notes). */
 	async getArchiveStructure() {
-		const file = this.app.vault.getAbstractFileByPath(ARCHIVE_PATH);
+		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
 		if (!file) return null;
 		const mtime = file.stat.mtime;
 		if (this.archiveCache && this.archiveCache.mtime === mtime) {
@@ -2719,7 +2782,7 @@ module.exports = class WorkDashboard extends Plugin {
 	 * Logs a per-week summary to the console and surfaces a pass/fail Notice.
 	 */
 	async dryRunImport() {
-		const file = this.app.vault.getAbstractFileByPath(WORK_LIST_PATH);
+		const file = resolveMarkdownFile(this.app.vault, WORK_LIST_PATH);
 		if (!file) {
 			new Notice(`[work-dashboard] file not found: ${WORK_LIST_PATH}`);
 			return;
