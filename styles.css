@@ -185,12 +185,60 @@
 
 .work-tm-modal {
 	width: 90vw;
-	max-width: 900px;
+	/* Raised from 900px so a drag-resize (see `TaskMenuModal`) actually has
+	   room to widen the modal for a 7-day board; 95% of the current
+	   viewport, enforced in JS by `clampTaskMenuSize`, is the real ceiling. */
+	max-width: 1400px;
+	min-width: 480px;
+	min-height: 360px;
+	display: flex;
+	flex-direction: column;
+	/* Anchors the absolutely-positioned `.work-tm-resize-handle` elements
+	   to this modal instead of the viewport. */
+	position: relative;
 }
 
 .work-tm-content {
-	max-height: 75vh;
+	flex: 1 1 auto;
 	overflow-y: auto;
+}
+
+/* Drag handles for Task Menu's resize feature. Right + bottom edges plus
+   the bottom-right corner, the same affordances Obsidian's own Settings
+   window offers. Positioned to straddle the modal's own border so the hit
+   area is easy to find without visually widening the modal. */
+.work-tm-resize-handle {
+	position: absolute;
+	z-index: 10;
+}
+
+.work-tm-resize-handle-right {
+	top: 0;
+	right: -3px;
+	width: 6px;
+	height: 100%;
+	cursor: ew-resize;
+}
+
+.work-tm-resize-handle-bottom {
+	left: 0;
+	bottom: -3px;
+	width: 100%;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.work-tm-resize-handle-corner {
+	right: -4px;
+	bottom: -4px;
+	width: 14px;
+	height: 14px;
+	cursor: nwse-resize;
+}
+
+.work-tm-resize-handle:hover {
+	background: var(--interactive-accent);
+	opacity: 0.5;
 }
 
 .work-tm-field-row {

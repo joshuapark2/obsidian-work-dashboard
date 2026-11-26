@@ -518,7 +518,11 @@ function blankWeekSkeleton(monday, note) {
 // `buildDefaultData().settings` under whatever `settings` already loaded,
 // specifically so an existing settings object gains new keys without
 // needing a bump-specific migration function every time one is added.
-const SCHEMA_VERSION = 4;
+//
+// Bumped to 5 when `taskMenuWidth`/`taskMenuHeight` were added, for the
+// same reason and through the same existing re-merge — no new migration
+// function needed here either.
+const SCHEMA_VERSION = 5;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -551,6 +555,13 @@ function buildDefaultData() {
 			// the vault root, the same convention Obsidian's own "Default
 			// location for new notes" setting uses for "Vault folder".
 			newNoteFolder: '',
+			// Task Menu's own last-saved size in pixels, set only once the
+			// owner actually drags a resize handle (see `TaskMenuModal`).
+			// `null` means "never resized" — leave Obsidian's own default
+			// modal sizing (the `.work-tm-modal` CSS rule) alone, rather
+			// than writing a size no one chose.
+			taskMenuWidth: null,
+			taskMenuHeight: null,
 		},
 		// `idsDeduped` is deliberately absent here. It guards the one-time
 		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
@@ -1148,6 +1159,40 @@ function renderWeekBoard(containerEl, week, plugin, ctx) {
 // Preview cannot host interactive structural edits, only this modal can).
 // ---------------------------------------------------------------------------
 
+// Added after Session D's live verification, on request: Task Menu's own
+// resize, for the same reason Obsidian's Settings window is resizable —
+// the editing surface is noticeably tighter once a 7-day layout is active,
+// and a fixed modal size can't adapt to that. `TASK_MENU_MIN_WIDTH`/
+// `TASK_MENU_MIN_HEIGHT` floor the drag at a size the day columns are
+// still legible at; there is no fixed ceiling here — `clampTaskMenuSize`
+// bounds the other side against the *current* viewport instead, so the
+// limit tracks whatever screen the modal is actually open on.
+const TASK_MENU_MIN_WIDTH = 480;
+const TASK_MENU_MIN_HEIGHT = 360;
+
+/**
+ * Clamps a candidate Task Menu width/height to a usable range: never
+ * smaller than `TASK_MENU_MIN_WIDTH`/`TASK_MENU_MIN_HEIGHT`, never larger
+ * than 95% of the given viewport so a drag can never push the modal
+ * partly off-screen. Pure (no DOM) so the resize math itself is testable
+ * without a real pointer; `TaskMenuModal`'s drag handlers are the only
+ * caller, passing `window.innerWidth`/`innerHeight` from the modal's own
+ * `ownerDocument.defaultView` (correct for a popped-out window too, not
+ * just the main one).
+ */
+function clampTaskMenuSize(width, height, viewportWidth, viewportHeight) {
+	// The minimum always wins over the viewport ceiling: on a small
+	// enough screen, 95% of the viewport can fall below the usable
+	// minimum, and a slightly-oversized-for-the-screen modal is still
+	// better than one too cramped to use.
+	const maxWidth = Math.max(Math.floor(viewportWidth * 0.95), TASK_MENU_MIN_WIDTH);
+	const maxHeight = Math.max(Math.floor(viewportHeight * 0.95), TASK_MENU_MIN_HEIGHT);
+	return {
+		width: Math.min(Math.max(width, TASK_MENU_MIN_WIDTH), maxWidth),
+		height: Math.min(Math.max(height, TASK_MENU_MIN_HEIGHT), maxHeight),
+	};
+}
+
 /** Finds the contiguous run [startIndex, endIndex) that belongs to the item at startIndex: itself plus every following item with a strictly deeper indent. */
 function chunkRange(items, startIndex) {
 	const baseIndent = items[startIndex].indent;
@@ -1326,13 +1371,91 @@ class TaskMenuModal extends Modal {
 		this.titleEl.setText('Task Menu');
 		this.modalEl.addClass('work-tm-modal');
 		this.contentEl.addClass('work-tm-content');
+		this.applySavedSize();
+		this.attachResizeHandles();
 		this.render();
 	}
 
 	onClose() {
+		this.detachActiveResizeListeners();
 		this.contentEl.empty();
 		this.plugin.flushSave();
 		this.plugin.refreshWorkListViews();
+	}
+
+	/** Restores the last-saved width/height from `settings.taskMenuWidth`/`taskMenuHeight`, if either was ever set. Both start `null` (see `buildDefaultData`), so a fresh install leaves Obsidian's own default modal sizing — driven by the `.work-tm-modal` CSS rule's `width`/`max-width` — untouched. */
+	applySavedSize() {
+		const { taskMenuWidth, taskMenuHeight } = this.plugin.data.settings;
+		if (taskMenuWidth) this.modalEl.style.width = `${taskMenuWidth}px`;
+		if (taskMenuHeight) this.modalEl.style.height = `${taskMenuHeight}px`;
+	}
+
+	/**
+	 * Adds three drag handles to the modal's own element — right edge,
+	 * bottom edge, and the bottom-right corner — the same affordances
+	 * Obsidian's own Settings window offers. Each handle resizes
+	 * `modalEl` directly via inline `style.width`/`style.height` rather
+	 * than a CSS `resize: both` (which would fight Obsidian's own
+	 * centering transform on `.modal`), and persists the final size to
+	 * `settings.taskMenuWidth`/`taskMenuHeight` on pointerup through the
+	 * plugin's existing debounced `scheduleSave` — the same save path
+	 * every other settings write already goes through, not a new one.
+	 * Listeners are attached to the modal's own `ownerDocument` (not the
+	 * global `document`) so a drag that starts over the modal still
+	 * tracks correctly if Task Menu is ever opened in a popped-out window.
+	 */
+	attachResizeHandles() {
+		const doc = this.modalEl.ownerDocument;
+
+		const startDrag = (startEvent, axis) => {
+			startEvent.preventDefault();
+			const startWidth = this.modalEl.offsetWidth;
+			const startHeight = this.modalEl.offsetHeight;
+			const startX = startEvent.clientX;
+			const startY = startEvent.clientY;
+			const view = doc.defaultView;
+
+			const onPointerMove = (moveEvent) => {
+				let width = startWidth;
+				let height = startHeight;
+				if (axis === 'right' || axis === 'corner') width = startWidth + (moveEvent.clientX - startX);
+				if (axis === 'bottom' || axis === 'corner') height = startHeight + (moveEvent.clientY - startY);
+				const clamped = clampTaskMenuSize(width, height, view.innerWidth, view.innerHeight);
+				this.modalEl.style.width = `${clamped.width}px`;
+				this.modalEl.style.height = `${clamped.height}px`;
+			};
+			const onPointerUp = () => {
+				this.detachActiveResizeListeners();
+				this.plugin.data.settings.taskMenuWidth = this.modalEl.offsetWidth;
+				this.plugin.data.settings.taskMenuHeight = this.modalEl.offsetHeight;
+				this.plugin.scheduleSave();
+			};
+
+			// Tracked on `this` (not just local closures) so `onClose` can
+			// remove them if the modal is closed mid-drag — e.g. Esc while
+			// still holding the pointer down — rather than leaking a
+			// document-level listener onto a detached modal.
+			this.activePointerMove = onPointerMove;
+			this.activePointerUp = onPointerUp;
+			doc.addEventListener('pointermove', onPointerMove);
+			doc.addEventListener('pointerup', onPointerUp);
+		};
+
+		const rightHandle = this.modalEl.createDiv({ cls: 'work-tm-resize-handle work-tm-resize-handle-right' });
+		rightHandle.addEventListener('pointerdown', (e) => startDrag(e, 'right'));
+		const bottomHandle = this.modalEl.createDiv({ cls: 'work-tm-resize-handle work-tm-resize-handle-bottom' });
+		bottomHandle.addEventListener('pointerdown', (e) => startDrag(e, 'bottom'));
+		const cornerHandle = this.modalEl.createDiv({ cls: 'work-tm-resize-handle work-tm-resize-handle-corner' });
+		cornerHandle.addEventListener('pointerdown', (e) => startDrag(e, 'corner'));
+	}
+
+	/** Removes whichever pointermove/pointerup listeners a drag in progress registered, if any. Safe to call when no drag is active (both refs are `null` by default). */
+	detachActiveResizeListeners() {
+		const doc = this.modalEl.ownerDocument;
+		if (this.activePointerMove) doc.removeEventListener('pointermove', this.activePointerMove);
+		if (this.activePointerUp) doc.removeEventListener('pointerup', this.activePointerUp);
+		this.activePointerMove = null;
+		this.activePointerUp = null;
 	}
 
 	/**
