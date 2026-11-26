@@ -505,6 +505,34 @@ function buildArchiveEntry(week, tags) {
 }
 
 /**
+ * Matches a fenced ```work-archive ... ``` code block anywhere in a note's
+ * text, across any number of lines (the fence is always empty — the live
+ * widget renders into it, nothing is ever written inside it on disk).
+ */
+const ARCHIVE_FENCE_RE = /```work-archive\r?\n[\s\S]*?```/;
+
+/**
+ * Index just past the end of the note's `work-archive` fence, or null if
+ * the note has no such fence. Used as the anchor for "no month/year
+ * structure exists yet" in `insertArchiveEntry`, instead of a blind search
+ * for the first `## ` heading at any level.
+ *
+ * A blind `## ` search is only safe when every level-2 heading in the note
+ * is a month name, which holds for a dedicated archive note but not when
+ * the dashboard and archive notes are the **same** note (an edge case the
+ * settings tab warns about but does not forbid): `## This Week - Work
+ * List` and `## Backlog x Free Time Logistics` are also `## ` headings,
+ * and a blind search would insert the very first archived month's block
+ * above them instead of after the `work-archive` fence where the widget
+ * itself renders. Anchoring on the fence's own position is correct in
+ * both cases and does not need to know the note is shared.
+ */
+function archiveFenceEnd(noteText) {
+	const match = noteText.match(ARCHIVE_FENCE_RE);
+	return match ? match.index + match[0].length : null;
+}
+
+/**
  * Inserts `week`'s archive entry into `noteText`, newest-first within its
  * month. Returns { text, rollover }. `rollover` is true when the week's
  * Monday falls after ARCHIVE_NOTE_YEAR, in which case the entry is filed
@@ -527,12 +555,29 @@ function insertArchiveEntry(noteText, week, tags) {
 		}
 		// No month heading yet: a freshly rolled week is always the newest
 		// entry in the note, so a new month heading goes at the very top of
-		// the month/week structure (right after the work-archive fence),
-		// ahead of every existing month.
-		const firstMonthIdx = noteText.indexOf('\n## ');
-		const insertPoint = firstMonthIdx === -1 ? noteText.length : firstMonthIdx;
+		// the month/week structure — right after the work-archive fence,
+		// wherever that fence actually sits in the note, ahead of every
+		// existing month. Search for the first `## ` heading only from
+		// that point forward (not from the start of the note) so a
+		// dashboard heading above the fence is never mistaken for one.
+		let workingText = noteText;
+		let fenceEnd = archiveFenceEnd(workingText);
+		if (fenceEnd === null) {
+			// The fence itself is missing (deleted by hand, or a shared
+			// note that never had one) — regenerate it at the end of the
+			// note rather than falling back to the first `## ` heading
+			// anywhere, which is what originally mistook a dashboard
+			// heading for a month heading. Only the fence is regenerated
+			// (no "# Todo Archive History" heading); it is the functional
+			// anchor the widget renders into and Roll Week anchors on.
+			const needsBreak = workingText.length > 0 && !workingText.endsWith('\n');
+			workingText += `${needsBreak ? '\n' : ''}\n\`\`\`work-archive\n\`\`\`\n`;
+			fenceEnd = archiveFenceEnd(workingText);
+		}
+		const firstMonthIdx = workingText.indexOf('\n## ', fenceEnd);
+		const insertPoint = firstMonthIdx === -1 ? fenceEnd : firstMonthIdx;
 		const block = `\n## ${monthName}\n${entry}\n`;
-		return { text: noteText.slice(0, insertPoint) + block + noteText.slice(insertPoint), rollover: false };
+		return { text: workingText.slice(0, insertPoint) + block + workingText.slice(insertPoint), rollover: false };
 	}
 
 	const yearHeading = `\n# ${year}\n`;
@@ -2126,6 +2171,33 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			desc: 'The note that finished weeks get written into when you Roll Week.',
 			settingsKey: 'archiveNotePath',
 		});
+
+		this.sameNoteWarningEl = containerEl.createDiv();
+		this.renderSameNoteWarning();
+	}
+
+	/**
+	 * Supported edge case, not an error: the dashboard and archive note
+	 * can be the same note. Roll Week still works — `insertArchiveEntry`
+	 * anchors new archive content on the `work-archive` fence's own
+	 * position rather than scanning for the first `## ` heading, so it
+	 * lands after that fence (below the heatmap, if fences are ordered
+	 * calendar/week/next/heatmap/archive) instead of above the dashboard's
+	 * own headings. This banner just makes the setup visible, since it is
+	 * easy to set up by accident and not obviously still correct.
+	 */
+	renderSameNoteWarning() {
+		if (!this.sameNoteWarningEl) return;
+		this.sameNoteWarningEl.empty();
+		const settings = this.plugin.data.settings;
+		const dashboardPath = settings.dashboardNotePath || '';
+		const archivePath = settings.archiveNotePath || '';
+		const isSameNote = dashboardPath && archivePath && dashboardPath === archivePath;
+		if (!isSameNote) return;
+		const banner = this.sameNoteWarningEl.createDiv({ cls: 'work-dashboard-banner work-dashboard-banner-warning' });
+		banner.setText(
+			'[work-dashboard] Dashboard note and archive note are the same note. Roll Week still works — archived weeks are inserted directly after the work-archive fence in this note.'
+		);
 	}
 
 	/**
@@ -2152,6 +2224,7 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 					this.plugin.applySettings();
 					await this.plugin.flushSave();
 					this.renderStatus(statusEl, value);
+					this.renderSameNoteWarning();
 					await this.plugin.refreshAllMarkdownViews();
 				};
 
