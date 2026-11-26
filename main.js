@@ -109,6 +109,12 @@ function mondayForIsoWeek(isoYear, week) {
 	return monday;
 }
 
+/** Monday (UTC midnight Date) of the ISO week containing `date`. Reuses `isoWeekInfo`/`mondayForIsoWeek` rather than re-deriving the same ISO-week math a second way; used by `buildDefaultData`'s first-run anchor and by Phase 6's Starting Point. */
+function mondayOfDate(date) {
+	const { isoYear, week } = isoWeekInfo(date);
+	return mondayForIsoWeek(isoYear, week);
+}
+
 /** Adds `days` days to a UTC Date, returning a new Date. */
 function addDays(date, days) {
 	const d = new Date(date);
@@ -431,9 +437,7 @@ const SCHEMA_VERSION = 4;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
-	const today = new Date();
-	const { isoYear, week } = isoWeekInfo(today);
-	const thisMonday = mondayForIsoWeek(isoYear, week);
+	const thisMonday = mondayOfDate(new Date());
 	const nextMonday = addDays(thisMonday, 7);
 	return {
 		schemaVersion: SCHEMA_VERSION,
@@ -1556,6 +1560,100 @@ function parseArchiveStructure(text, baseYear) {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 6: pure helpers for Starting Point's past-date archive trim. Reuses
+// `YEAR_HEADING_RE`/`MONTH_HEADING_RE`/`WEEK_HEADING_RE`/`ANY_HEADING_RE`
+// from `parseArchiveStructure` above rather than inventing a second set of
+// matchers; the difference here is that removal needs each section's line
+// range, not just its checkbox totals, so this is a separate walk rather
+// than a reuse of `parseArchiveStructure` itself.
+// ---------------------------------------------------------------------------
+
+/** Matches just the "MM.DD" immediately after "Week N - " in a week heading's captured text (`parseArchiveStructure`'s `weekMatch[1]` shape), to recover the week's own Monday date. */
+const WEEK_HEADING_START_RE = /^Week \d+ - (\d{2})\.(\d{2}) - \d{2}\.\d{2}/;
+
+/** The archived week's own Monday (UTC midnight Date), from a week heading's captured text plus the calendar year its month section is filed under. Null if the heading text doesn't match the expected shape. */
+function weekHeadingMonday(headingText, year) {
+	const match = headingText.match(WEEK_HEADING_START_RE);
+	if (!match) return null;
+	return new Date(Date.UTC(year, Number(match[1]) - 1, Number(match[2])));
+}
+
+/**
+ * Line-indexed counterpart to `parseArchiveStructure`: same month/week
+ * grouping and the same year-rollover handling, but keeps each week
+ * section's `[startLine, endLine)` range (its heading line through the
+ * line before the next level 1-3 heading) and each month heading's own
+ * line number, so a caller can delete exact line ranges rather than
+ * re-deriving them from text offsets a second time.
+ */
+function parseArchiveLineStructure(noteText, baseYear) {
+	const lines = noteText.split('\n');
+	const months = [];
+	let currentMonth = null;
+	let currentYear = baseYear;
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const yearMatch = line.match(YEAR_HEADING_RE);
+		if (yearMatch) {
+			currentYear = Number(yearMatch[1]);
+			currentMonth = null;
+			continue;
+		}
+		const monthMatch = line.match(MONTH_HEADING_RE);
+		if (monthMatch) {
+			currentMonth = { year: currentYear, name: monthMatch[1], startLine: i, weeks: [] };
+			months.push(currentMonth);
+			continue;
+		}
+		const weekMatch = line.match(WEEK_HEADING_RE);
+		if (weekMatch && currentMonth) {
+			const start = i;
+			let end = i + 1;
+			while (end < lines.length && !ANY_HEADING_RE.test(lines[end])) end++;
+			currentMonth.weeks.push({ startLine: start, endLine: end, headingText: weekMatch[1] });
+		}
+	}
+	return { lines, months };
+}
+
+/**
+ * Removes every archived week section whose own Monday is on or after
+ * `cutoffMonday` ("now sits ahead of the new start" per PLAN.md Phase 6),
+ * plus any `## <Month>` heading this removal leaves with zero weeks under
+ * it. Never touches a month heading that already had zero weeks for an
+ * unrelated reason, and never touches the `work-archive` fence itself —
+ * this walk only ever sees `## `/`### ` heading lines and the lines
+ * directly under them, never the fence line. Returns `{ text,
+ * removedHeadings }`; `removedHeadings` is `[]` (and `text === noteText`)
+ * when nothing qualifies, so a caller can skip writing/prompting entirely
+ * on a no-op.
+ */
+function removeArchiveWeekSectionsOnOrAfter(noteText, baseYear, cutoffMonday) {
+	const { lines, months } = parseArchiveLineStructure(noteText, baseYear);
+	const removedHeadings = [];
+	const linesToDelete = new Set();
+
+	for (const month of months) {
+		let removedAllWeeks = month.weeks.length > 0;
+		for (const week of month.weeks) {
+			const monday = weekHeadingMonday(week.headingText, month.year);
+			if (monday && monday >= cutoffMonday) {
+				for (let i = week.startLine; i < week.endLine; i++) linesToDelete.add(i);
+				removedHeadings.push(`${month.name} ${month.year}: ${week.headingText}`);
+			} else {
+				removedAllWeeks = false;
+			}
+		}
+		if (removedAllWeeks) linesToDelete.add(month.startLine);
+	}
+
+	if (linesToDelete.size === 0) return { text: noteText, removedHeadings: [] };
+	const keptLines = lines.filter((_, idx) => !linesToDelete.has(idx));
+	return { text: keptLines.join('\n'), removedHeadings };
+}
+
+// ---------------------------------------------------------------------------
 // heatmap data (Phase 1): pure bucketing helpers over the completion event
 // log. All date/hour math goes through `estParts`, formatting every
 // timestamp in America/New_York, so the heatmap's axis stays EST/EDT
@@ -2628,6 +2726,173 @@ class RestoreBackupModal extends Modal {
 	}
 }
 
+/**
+ * Phase 6: date picker for Starting Point, styled like
+ * `RollWeekConfirmModal` (Cancel/Confirm bottom-right). Defaults to today.
+ * Confirm hands the chosen date to `plugin.beginStartingPoint`, which
+ * writes a backup before doing anything else and then branches on
+ * whether this is a fresh install or an existing one moving earlier or
+ * later — see that method's own doc comment for the three-way split.
+ */
+class StartingPointModal extends Modal {
+	constructor(app, plugin, settingTab) {
+		super(app);
+		this.plugin = plugin;
+		this.settingTab = settingTab;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Starting Point');
+		const { contentEl } = this;
+		contentEl.createEl('p', {
+			text: 'Sets which week your boards start on, and anchors your archive.',
+		});
+
+		const fieldWrap = contentEl.createDiv({ cls: 'work-dashboard-starting-point-field' });
+		fieldWrap.createEl('label', { text: 'Date', attr: { for: 'work-dashboard-starting-point-date' } });
+		const input = fieldWrap.createEl('input', {
+			type: 'date',
+			attr: { id: 'work-dashboard-starting-point-date' },
+		});
+		input.value = todayIsoDateLocal();
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const confirmBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Confirm' });
+		confirmBtn.addEventListener('click', () => {
+			if (!input.value) {
+				new Notice('[work-dashboard] pick a date first');
+				return;
+			}
+			const chosenDate = parseIsoDate(input.value);
+			this.close();
+			this.plugin.beginStartingPoint(chosenDate, this.settingTab);
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/**
+ * Starting Point's confirm #1 for a past date on an existing install:
+ * states exactly what gets cleared, with counts read from the live data,
+ * and that the archive note is not touched by this step (confirm #2,
+ * offered separately right after acceptance, is what might touch it).
+ */
+class StartingPointPastConfirmModal extends Modal {
+	constructor(app, plugin, counts, onConfirm) {
+		super(app);
+		this.plugin = plugin;
+		this.counts = counts;
+		this.onConfirm = onConfirm;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Starting Point: move to an earlier week');
+		const { contentEl } = this;
+		contentEl.createEl('p', {
+			text: `This clears ${this.counts.completionsCount} completion event(s) and ${this.counts.eventsCount} calendar event(s) and re-anchors This Week / Next Week. Your archive note is not touched by this step — a separate prompt right after this one offers to remove any archive sections that now sit ahead of the new start.`,
+		});
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const confirmBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Clear and re-anchor' });
+		confirmBtn.addEventListener('click', () => {
+			this.close();
+			this.onConfirm();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/**
+ * Starting Point's confirm #2, offered only when at least one archive
+ * section now sits on or after the new start. Declining ("Leave it")
+ * leaves the archive note exactly as it was — this modal only ever
+ * fires once, right after confirm #1 accepts, never on its own.
+ */
+class StartingPointArchiveTrimModal extends Modal {
+	constructor(app, plugin, headings, onConfirm) {
+		super(app);
+		this.plugin = plugin;
+		this.headings = headings;
+		this.onConfirm = onConfirm;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Remove archive sections ahead of the new start?');
+		const { contentEl } = this;
+		const plural = this.headings.length === 1 ? '' : 's';
+		contentEl.createEl('p', {
+			text: `${this.headings.length} archive week section${plural} now sit on or after your new starting week. Declining leaves the archive note exactly as it is.`,
+		});
+		const list = contentEl.createEl('ul');
+		for (const heading of this.headings) list.createEl('li', { text: heading });
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Leave it' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const confirmBtn = actions.createEl('button', {
+			cls: 'work-btn work-btn-primary',
+			text: 'Remove these sections',
+		});
+		confirmBtn.addEventListener('click', () => {
+			this.close();
+			this.onConfirm();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/**
+ * Starting Point's confirm for a future date: states how many weeks will
+ * be fast-forwarded (each rolled into the archive in order, so nothing is
+ * lost) and where This Week lands. Zero weeks (the chosen week is already
+ * the current one) still confirms, worded as a plain re-anchor with
+ * nothing rolled.
+ */
+class StartingPointFastForwardModal extends Modal {
+	constructor(app, plugin, weeksToRoll, chosenDate, onConfirm) {
+		super(app);
+		this.plugin = plugin;
+		this.weeksToRoll = weeksToRoll;
+		this.chosenDate = chosenDate;
+		this.onConfirm = onConfirm;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Starting Point: fast-forward');
+		const { contentEl } = this;
+		const targetLabel = formatIsoDate(this.chosenDate);
+		contentEl.createEl('p', {
+			text:
+				this.weeksToRoll > 0
+					? `This fast-forwards ${this.weeksToRoll} week(s), rolling each into the archive in order so no records are lost, and lands This Week on the week of ${targetLabel}.`
+					: `This anchors your boards to the week of ${targetLabel}, which is already where This Week is — nothing is rolled.`,
+		});
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const confirmBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Confirm' });
+		confirmBtn.addEventListener('click', () => {
+			this.close();
+			this.onConfirm();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class WorkDashboardSettingTab extends PluginSettingTab {
 	constructor(app, plugin) {
 		super(app, plugin);
@@ -2654,12 +2919,33 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			settingsKey: 'archiveNotePath',
 		});
 
+		this.renderStartingPointSetting(containerEl);
+
 		this.renderNewNoteFolderSetting(containerEl);
 
 		this.sameNoteWarningEl = containerEl.createDiv();
 		this.renderSameNoteWarning();
 
 		this.renderBackupsSection(containerEl);
+	}
+
+	/**
+	 * Phase 6: a single button, directly below the two path fields per
+	 * the plan. `StartingPointModal` does the actual date picking and
+	 * confirmation; this just opens it. `ARCHIVE_NOTE_YEAR`'s old
+	 * compile-time-constant role is deliberately absent from the UI —
+	 * `settings.archiveBaseYear` is derived from whatever date Starting
+	 * Point is confirmed with (see `applySettings`) and never shown as
+	 * its own field.
+	 */
+	renderStartingPointSetting(containerEl) {
+		new Setting(containerEl)
+			.setName('Starting Point')
+			.setDesc('Sets which week your boards start on, and anchors your archive.')
+			.addButton((btn) => {
+				btn.setButtonText('Starting Point');
+				btn.onClick(() => new StartingPointModal(this.app, this.plugin, this).open());
+			});
 	}
 
 	/**
@@ -3478,10 +3764,30 @@ module.exports = class WorkDashboard extends Plugin {
 		return container;
 	}
 
+	/**
+	 * Phase 6: the dashboard-role fences' second gate, checked only once
+	 * `dashboardFileReady()` already passed — paths are valid and
+	 * complete, but `settings.startDate` has never been set, so there is
+	 * no anchored This Week/Next Week yet to show as final rather than
+	 * provisional. Distinct from `renderSettingsPrompt` so the two never
+	 * show at once for the same fence: a path problem always reads as
+	 * the path message, and only a note that is otherwise fully ready
+	 * ever reads as this one.
+	 */
+	renderStartingPointPrompt(el) {
+		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
+		container.setText('[work-dashboard] Open Settings → Work Dashboard and press Starting Point to anchor your boards.');
+		return container;
+	}
+
 	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, left to right), label, and board. */
 	renderWeekWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
 			this.renderSettingsPrompt(el);
+			return;
+		}
+		if (!this.data.settings.startDate) {
+			this.renderStartingPointPrompt(el);
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget' });
@@ -3523,6 +3829,10 @@ module.exports = class WorkDashboard extends Plugin {
 			this.renderSettingsPrompt(el);
 			return;
 		}
+		if (!this.data.settings.startDate) {
+			this.renderStartingPointPrompt(el);
+			return;
+		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget work-week-widget-next' });
 		renderWeekBoard(container, this.data.nextWeek, this, ctx);
 	}
@@ -3535,6 +3845,10 @@ module.exports = class WorkDashboard extends Plugin {
 	renderCalendarWidget(el) {
 		if (!this.dashboardFileReady()) {
 			this.renderSettingsPrompt(el);
+			return;
+		}
+		if (!this.data.settings.startDate) {
+			this.renderStartingPointPrompt(el);
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-calendar-widget' });
@@ -4026,6 +4340,48 @@ module.exports = class WorkDashboard extends Plugin {
 	 * `thisWeek`/`nextWeek` — the root cause of the Week 49/50 data loss
 	 * this phase rebuilds the fix for.
 	 */
+	/**
+	 * The single-week archive+promote step both the public Roll Week
+	 * command and Phase 6's Starting Point fast-forward run — pulled out
+	 * of `performRollWeek` so fast-forwarding N weeks is N calls to the
+	 * same already-verified-safe step instead of a second, separately
+	 * maintained copy of it (see the Phase 1 doc comment above on why the
+	 * insertion must be computed inside `vault.process`, from the text
+	 * `process` itself hands in).
+	 *
+	 * Callers are responsible for `archiveFileReady()` and
+	 * `rollInProgress` — this does not check or set either, so a
+	 * fast-forward loop can hold `rollInProgress` for its whole sequence
+	 * rather than having it flicker open between individual weeks. Throws
+	 * if the archive path does not resolve, which only happens if a
+	 * caller skipped its own `archiveFileReady()` check.
+	 */
+	async rollWeekStep() {
+		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+		if (!file) throw new Error(`archive file not found: ${ARCHIVE_PATH}`);
+
+		const archiveTextBefore = await this.app.vault.read(file);
+		const snapshot = {
+			archiveText: archiveTextBefore,
+			thisWeek: JSON.parse(JSON.stringify(this.data.thisWeek)),
+			nextWeek: JSON.parse(JSON.stringify(this.data.nextWeek)),
+		};
+
+		let rollover = false;
+		await this.app.vault.process(file, (currentText) => {
+			const inserted = insertArchiveEntry(currentText, this.data.thisWeek, this.data.tags);
+			rollover = inserted.rollover;
+			return inserted.text;
+		});
+
+		this.data.undo = snapshot;
+		this.data.thisWeek = this.data.nextWeek;
+		const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
+		this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
+
+		return rollover;
+	}
+
 	async performRollWeek() {
 		if (this.rollInProgress) {
 			new Notice('[work-dashboard] a roll is already in progress');
@@ -4038,30 +4394,7 @@ module.exports = class WorkDashboard extends Plugin {
 
 		this.rollInProgress = true;
 		try {
-			const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
-			if (!file) {
-				new Notice(`[work-dashboard] archive file not found: ${ARCHIVE_PATH}`);
-				return;
-			}
-
-			const archiveTextBefore = await this.app.vault.read(file);
-			const snapshot = {
-				archiveText: archiveTextBefore,
-				thisWeek: JSON.parse(JSON.stringify(this.data.thisWeek)),
-				nextWeek: JSON.parse(JSON.stringify(this.data.nextWeek)),
-			};
-
-			let rollover = false;
-			await this.app.vault.process(file, (currentText) => {
-				const inserted = insertArchiveEntry(currentText, this.data.thisWeek, this.data.tags);
-				rollover = inserted.rollover;
-				return inserted.text;
-			});
-
-			this.data.undo = snapshot;
-			this.data.thisWeek = this.data.nextWeek;
-			const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
-			this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
+			const rollover = await this.rollWeekStep();
 
 			await this.flushSave();
 			await this.refreshWorkListViews();
@@ -4133,6 +4466,175 @@ module.exports = class WorkDashboard extends Plugin {
 		const structure = parseArchiveStructure(text, ARCHIVE_NOTE_YEAR);
 		this.archiveCache = { mtime, structure };
 		return structure;
+	}
+
+	/** True if the archive note resolves and has at least one `### Week` section under any month. False (not an error) when the archive note is unset, invalid, or genuinely has no archived weeks yet — any of those read as "nothing to protect" for `isFreshInstall`. */
+	async hasExistingArchiveWeeks() {
+		const structure = await this.getArchiveStructure();
+		if (!structure) return false;
+		return structure.months.some((month) => month.weeks.length > 0);
+	}
+
+	/** Starting Point's "no existing data" check: no `startDate` set yet, no completion events, no calendar events, and no archived weeks. All four together, not any one alone — a fresh install with a calendar event already added (but no Starting Point run yet) still counts as having data worth protecting. */
+	async isFreshInstall() {
+		const noStartDate = !this.data.settings.startDate;
+		const noCompletions = !(this.data.completions && this.data.completions.length);
+		const noEvents = !(this.data.events && Object.keys(this.data.events).length);
+		const noArchiveWeeks = !(await this.hasExistingArchiveWeeks());
+		return noStartDate && noCompletions && noEvents && noArchiveWeeks;
+	}
+
+	/**
+	 * Starting Point's entry point, called from `StartingPointModal`'s
+	 * Confirm button. Always writes a backup first, per the plan, before
+	 * branching into exactly one of the three cases the plan defines:
+	 *
+	 * - No existing data → anchors directly, no further confirm (the
+	 *   `StartingPointModal` Confirm the owner already clicked to get
+	 *   here is the only confirmation this branch needs).
+	 * - An existing install, chosen week earlier than the current This
+	 *   Week → `runStartingPointPast` (its own two-confirm sequence).
+	 * - An existing install, chosen week on or after the current This
+	 *   Week → `runStartingPointFuture` (its own single confirm).
+	 */
+	async beginStartingPoint(chosenDate, settingTab) {
+		await this.writeBackup('starting-point');
+
+		const fresh = await this.isFreshInstall();
+		const chosenMonday = mondayOfDate(chosenDate);
+		const chosenYear = chosenDate.getUTCFullYear();
+
+		if (fresh) {
+			this.data.settings.startDate = formatIsoDate(chosenDate);
+			this.data.settings.archiveBaseYear = chosenYear;
+			this.data.thisWeek = blankWeekSkeleton(chosenMonday, '');
+			this.data.nextWeek = blankWeekSkeleton(addDays(chosenMonday, 7), '');
+			this.applySettings();
+			await this.flushSave();
+			await this.refreshAllMarkdownViews();
+			if (settingTab) settingTab.display();
+			new Notice(`[work-dashboard] starting point set to ${weekRangeLabel(this.data.thisWeek)}`);
+			return;
+		}
+
+		const currentMonday = parseIsoDate(this.data.thisWeek.monday);
+		if (chosenMonday < currentMonday) {
+			await this.runStartingPointPast(chosenDate, chosenMonday, chosenYear, settingTab);
+		} else {
+			await this.runStartingPointFuture(chosenDate, chosenMonday, chosenYear, settingTab);
+		}
+	}
+
+	/**
+	 * Existing install, chosen week earlier than the current This Week.
+	 * Confirm #1 (`StartingPointPastConfirmModal`) states the live counts
+	 * and clears `completions`/`events`/`undo`, then re-anchors This
+	 * Week / Next Week to the chosen date — the archive note is not
+	 * touched by this step. Confirm #2 (`offerArchiveTrim`), offered
+	 * separately right after, is the only place this flow can touch the
+	 * archive note, and only when something actually qualifies.
+	 */
+	async runStartingPointPast(chosenDate, chosenMonday, chosenYear, settingTab) {
+		const completionsCount = (this.data.completions || []).length;
+		const eventsCount = Object.values(this.data.events || {}).reduce(
+			(sum, list) => sum + (list ? list.length : 0),
+			0
+		);
+
+		new StartingPointPastConfirmModal(this.app, this, { completionsCount, eventsCount }, async () => {
+			this.data.completions = [];
+			this.data.events = {};
+			this.data.undo = null;
+			this.data.settings.startDate = formatIsoDate(chosenDate);
+			this.data.settings.archiveBaseYear = chosenYear;
+			this.data.thisWeek = blankWeekSkeleton(chosenMonday, '');
+			this.data.nextWeek = blankWeekSkeleton(addDays(chosenMonday, 7), '');
+			this.applySettings();
+			await this.flushSave();
+			await this.refreshAllMarkdownViews();
+			if (settingTab) settingTab.display();
+			new Notice(
+				`[work-dashboard] cleared ${completionsCount} completion event(s) and ${eventsCount} calendar event(s); starting point set to ${weekRangeLabel(
+					this.data.thisWeek
+				)}`
+			);
+
+			await this.offerArchiveTrim(chosenMonday);
+		}).open();
+	}
+
+	/**
+	 * Confirm #2 of the past-date flow: lists every archived week whose
+	 * own Monday now sits on or after the new start, via
+	 * `removeArchiveWeekSectionsOnOrAfter` (so the listing and the
+	 * removal can never disagree about which sections qualify), and
+	 * opens `StartingPointArchiveTrimModal` only when at least one does.
+	 * No note read at all, let alone a write, happens when nothing
+	 * qualifies.
+	 */
+	async offerArchiveTrim(chosenMonday) {
+		const file = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
+		if (!file) return;
+		const text = await this.app.vault.read(file);
+		const preview = removeArchiveWeekSectionsOnOrAfter(text, ARCHIVE_NOTE_YEAR, chosenMonday);
+		if (preview.removedHeadings.length === 0) return;
+
+		new StartingPointArchiveTrimModal(this.app, this, preview.removedHeadings, async () => {
+			await this.app.vault.process(file, (currentText) =>
+				removeArchiveWeekSectionsOnOrAfter(currentText, ARCHIVE_NOTE_YEAR, chosenMonday).text
+			);
+			await this.refreshFenceCompleteness(ARCHIVE_PATH);
+			await this.refreshAllMarkdownViews();
+			new Notice(`[work-dashboard] removed ${preview.removedHeadings.length} archive section(s)`);
+		}).open();
+	}
+
+	/**
+	 * Existing install, chosen week on or after the current This Week.
+	 * Rolls forward one week at a time via `rollWeekStep` — reused
+	 * rather than re-implemented, so a fast-forward can never disagree
+	 * with a normal Roll Week about how a week is archived — holding
+	 * `rollInProgress` for the whole sequence rather than once per step.
+	 * Zero weeks (the chosen week already *is* the current one) still
+	 * confirms and still sets `startDate`/`archiveBaseYear`, just with
+	 * nothing rolled.
+	 */
+	async runStartingPointFuture(chosenDate, chosenMonday, chosenYear, settingTab) {
+		const currentMonday = parseIsoDate(this.data.thisWeek.monday);
+		const weeksToRoll = Math.max(0, Math.round((chosenMonday - currentMonday) / (7 * 86400000)));
+
+		if (weeksToRoll > 0 && !this.archiveFileReady()) {
+			new Notice(`[work-dashboard] can't fast-forward: archive file not found: ${ARCHIVE_PATH}`);
+			return;
+		}
+
+		new StartingPointFastForwardModal(this.app, this, weeksToRoll, chosenDate, async () => {
+			if (this.rollInProgress) {
+				new Notice('[work-dashboard] a roll is already in progress');
+				return;
+			}
+			this.rollInProgress = true;
+			try {
+				for (let i = 0; i < weeksToRoll; i++) {
+					await this.rollWeekStep();
+				}
+				this.data.settings.startDate = formatIsoDate(chosenDate);
+				this.data.settings.archiveBaseYear = chosenYear;
+				this.applySettings();
+				await this.flushSave();
+				await this.refreshWorkListViews();
+				if (weeksToRoll > 0) await this.refreshFenceCompleteness(ARCHIVE_PATH);
+				await this.refreshAllMarkdownViews();
+				if (settingTab) settingTab.display();
+				new Notice(
+					`[work-dashboard] fast-forwarded ${weeksToRoll} week(s); starting point set to ${weekRangeLabel(
+						this.data.thisWeek
+					)}`
+				);
+			} finally {
+				this.rollInProgress = false;
+			}
+		}).open();
 	}
 
 	/** Rebuilds the navigator: Latest / ‹ / title / ›, the 12 month chips, and the selected month's week rows with progress bars. */
@@ -4362,6 +4864,10 @@ module.exports = class WorkDashboard extends Plugin {
 	renderHeatmapWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
 			this.renderSettingsPrompt(el);
+			return;
+		}
+		if (!this.data.settings.startDate) {
+			this.renderStartingPointPrompt(el);
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-heatmap-widget' });

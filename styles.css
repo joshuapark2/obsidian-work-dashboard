@@ -1225,3 +1225,11 @@
 	font-size: var(--font-ui-smaller);
 	color: var(--text-muted);
 }
+
+/* Phase 6: Starting Point's date picker, inside StartingPointModal. */
+.work-dashboard-starting-point-field {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	margin: 1em 0;
+}
