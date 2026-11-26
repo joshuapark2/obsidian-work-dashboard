@@ -50,6 +50,22 @@
 	background: transparent;
 }
 
+/* Phase 8 follow-up: ShortenWeekConfirmModal's "Discard and switch anyway"
+   button — the one action here that actually deletes items rather than
+   moving or keeping them, so it gets the same warning color as the
+   existing fence-incomplete/Roll-Week-disabled banners instead of the
+   plain or primary button styles. */
+.work-btn-warning {
+	background: transparent;
+	color: var(--text-warning, var(--text-muted));
+	border-color: var(--text-warning, var(--text-muted));
+}
+
+.work-btn-warning:hover {
+	background: var(--text-warning, var(--text-muted));
+	color: var(--background-primary);
+}
+
 .work-week-label {
 	font-weight: 600;
 	margin-bottom: 0.6em;

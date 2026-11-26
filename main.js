@@ -1648,15 +1648,20 @@ class RollWeekConfirmModal extends Modal {
  * Phase 8: blocks a week-layout switch that would drop a day with items on
  * it (shortening seven days to five). Lists each day about to disappear
  * with its total item count across This Week and Next Week combined, and
- * offers exactly two outcomes — "Move those items to Friday" or Cancel —
- * so nothing is ever silently dropped, matching the plan's "Path changes
- * move, never delete" convention applied here to days instead of notes.
+ * offers three outcomes — "Move those items to Friday", "Discard and
+ * switch anyway" (added after live verification, on explicit request —
+ * see the plan's Deviations section), or Cancel. Discard is the one path
+ * that actually deletes items rather than moving them; it exists
+ * alongside Move, not instead of it, and is never the default action
+ * (that's still Cancel/Esc via `onClose`, below) — so a switch still
+ * never drops anything *without* a deliberate, explicitly-labeled choice.
  */
 class ShortenWeekConfirmModal extends Modal {
-	constructor(app, atRiskDays, { onMove, onCancel }) {
+	constructor(app, atRiskDays, { onMove, onDiscard, onCancel }) {
 		super(app);
 		this.atRiskDays = atRiskDays;
 		this.onMove = onMove;
+		this.onDiscard = onDiscard;
 		this.onCancel = onCancel;
 		this.resolved = false;
 	}
@@ -1667,7 +1672,7 @@ class ShortenWeekConfirmModal extends Modal {
 
 		const names = this.atRiskDays.map(({ dayKey, count }) => `${DAY_INFO[dayKey].name} (${count} item${count === 1 ? '' : 's'})`);
 		contentEl.createEl('p', {
-			text: `This layout no longer shows ${names.join(' and ')}. Nothing is deleted automatically — move those items to Friday, or cancel and switch layouts first without losing anything.`,
+			text: `This layout no longer shows ${names.join(' and ')}. Nothing is deleted automatically unless you choose to — move those items to Friday, discard them and switch anyway, or cancel and switch layouts first without losing anything.`,
 		});
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
@@ -1676,6 +1681,12 @@ class ShortenWeekConfirmModal extends Modal {
 			this.resolved = true;
 			this.close();
 			this.onCancel();
+		});
+		const discardBtn = actions.createEl('button', { cls: 'work-btn work-btn-warning', text: 'Discard and switch anyway' });
+		discardBtn.addEventListener('click', () => {
+			this.resolved = true;
+			this.close();
+			this.onDiscard();
 		});
 		const moveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Move those items to Friday' });
 		moveBtn.addEventListener('click', () => {
@@ -4459,8 +4470,11 @@ module.exports = class WorkDashboard extends Plugin {
 	 * - Shortening with no items on the days about to disappear: same
 	 *   fall-through — nothing to move, so nothing blocks.
 	 * - Shortening with items on a day about to disappear: blocked.
-	 *   `ShortenWeekConfirmModal` offers "Move those items to Friday" or
-	 *   Cancel; nothing is dropped silently either way.
+	 *   `ShortenWeekConfirmModal` offers "Move those items to Friday",
+	 *   "Discard and switch anyway", or Cancel; nothing is dropped
+	 *   *silently* — Discard still deletes on request, same as the
+	 *   explicit "Create note here" / "Use this note" choices elsewhere
+	 *   in this plugin are deliberate actions, not defaults.
 	 * - Start-day-only change (`mon-sun` <-> `sun-sat`, same seven days,
 	 *   different order): both diffs are empty, so this falls straight
 	 *   through with no item changes at all, same as Phase 7's day-offset
@@ -4511,6 +4525,26 @@ module.exports = class WorkDashboard extends Plugin {
 						await this.finishWeekLayoutChange(newLayout, addedDays);
 						new Notice(
 							`[work-dashboard] moved ${atRiskDays.map((d) => DAY_INFO[d.dayKey].name).join(' and ')} items to Friday and switched the week layout`
+						);
+						resolve(true);
+					},
+					// Added after live verification, on explicit request: the
+					// one path that deletes rather than moves. Items are not
+					// recoverable through the plugin after this — completion
+					// events already stay in the log either way (see
+					// `deleteTag` for the same pattern), but the items
+					// themselves are gone, which is why this is a distinct,
+					// explicitly-labeled button rather than Move's default.
+					onDiscard: async () => {
+						for (const dayKey of droppedDays) {
+							for (const weekKey of ['thisWeek', 'nextWeek']) {
+								const week = this.data[weekKey];
+								if (week && week.days) delete week.days[dayKey];
+							}
+						}
+						await this.finishWeekLayoutChange(newLayout, addedDays);
+						new Notice(
+							`[work-dashboard] discarded ${atRiskDays.map((d) => DAY_INFO[d.dayKey].name).join(' and ')} items and switched the week layout`
 						);
 						resolve(true);
 					},
