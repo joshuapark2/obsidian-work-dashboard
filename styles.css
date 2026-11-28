@@ -1569,6 +1569,15 @@ textarea.work-tm-row-text {
 	color: var(--text-muted);
 }
 
+/* Sits immediately left of the row's own `✕`, and carries the same box as
+   `.work-tm-delete-btn` so the two buttons read as one pair rather than
+   two differently-sized controls. */
+.work-tplm-rename-btn {
+	flex-shrink: 0;
+	padding: 0.1em 0.45em;
+	color: var(--text-muted);
+}
+
 .work-tplm-right {
 	min-width: 0;
 	min-height: 0;

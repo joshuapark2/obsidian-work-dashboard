@@ -52,6 +52,8 @@ Entries are filed in phase order, so "what do I need to know before Phase N" is 
 - **The Template Menu's search box shrank as the library grew.** `.work-tplm-layout` sized itself to its content and `.work-tplm-left` is a flex column, so a growing list stretched the modal and squeezed the search box and sort row — neither carried `flex-shrink: 0`. The layout now has a fixed `height: 65vh`, the search box and sort row are pinned, and `.work-tplm-list` is the one box that flexes and scrolls, so the geometry is identical at one template and at fifty. Max width also went 1100px → 1400px, matching `.work-tm-modal`, because the preview is now a full board.
 - **The preview laid every day out in one left-to-right strip while the live board grouped them 3/3/1.** A template never previewed as the week it would apply. `renderWeekBoard`'s row-class closure is now the top-level `weekBoardRowClassForCount`, and `renderTemplatePreview` builds the same `work-week-board` / `work-week-board-row-*` containers and `.work-day-card` cards through it. **The grouping rule now has exactly one definition** — a later phase changing board grouping changes the preview with it. The preview's own `work-tplm-preview-day*` rules are gone; the only thing it still drops versus `renderDayCard` is the per-card date, which a template has no `monday` to derive.
 
+**Phase 9 — Addition: a rename button on each Template Menu row.** Owner-requested after testing; the plan's Phase 9 listed only name, created date, and delete per row. A `work-tplm-rename-btn` (`✎`) now sits immediately left of that row's `✕`. Rather than add a second name prompt, `SaveTemplateModal` was generalized into `TemplateNameModal` — parameterized by title, confirm label, prefilled name, and an `excludeId` that keeps a rename from colliding with the template's own current name — so "is this name empty or already taken" has one definition that both Save as Template and rename go through. `renameTemplate` only writes `name`; every other reference to a template is by `id`, so nothing has to be propagated. Decision: kept, and Phase 10's Choose Template should reuse `TemplateNameModal` if it ever needs to name anything rather than hand-rolling a third prompt.
+
 **Cross-phase — `refreshWorkListViews` no longer round-trips `setViewState`; it redraws through a widget registry.** The plan's "Two modals, not one re-skinned modal" decision justified stacking the Template Menu by citing the `setViewState` teardown that `TaskMenuModal.onClose` used to pay. Commit `50472a0` replaced that: `registerWeekWidget` maintains a `weekWidgets` set and `refreshWorkListViews()` is now a synchronous `for (const widget of this.weekWidgets) widget.rerender()`. The round trip was discarding the reader's scroll position every time the Task Menu closed. **The decision to stack modals still stands** — it matches how all existing modals compose, and Phase 9 should not revisit it — but its original justification is void, so the decision text has been rewritten rather than left citing a mechanism that no longer exists. Consequence for Phase 7: editing a description from the board can repaint in place without losing scroll, which is strictly better than what the plan assumed. Three call sites still `await` this now-synchronous method (harmless; awaiting `undefined` resolves immediately) and are left alone rather than swept into an unrelated commit.
 
 **Cross-phase — `refreshAllMarkdownViews` is scoped by rendered class and carries ephemeral state.** Commit `f603585`. It now filters leaves on `contentEl.querySelector('.work-dashboard')` instead of rebuilding every open markdown view, and passes `getEphemeralState()` through `setViewState`'s own `eState` argument so a settings commit keeps scroll and cursor. Path alone was the wrong filter, because a placeholder names the configured path and so every fence in the vault restates itself on a path edit. Unchanged in purpose: this is still the only thing that can re-evaluate which *branch* a fence takes, which a widget rerender cannot do.
@@ -95,7 +97,7 @@ Scoped to facts that would change the plan if false.
 
 ## Symbol map
 
-Current as of Phase 9 (`main.js`, 7,867 lines; `f3e28b9`). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
+Current as of the Phase 8/9 owner-testing fixes (`main.js`, 7,935 lines). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
 
 | Symbol | Line | Needed by |
 |---|---|---|
@@ -113,24 +115,25 @@ Current as of Phase 9 (`main.js`, 7,867 lines; `f3e28b9`). Re-derive with `rg -n
 | `work-item-checkbox` | 1254 | sibling of `work-item-text`'s click target |
 | `work-item-text` | 1272 | click target, Phase 7 |
 | `renderDayCard` / `is-today` | 1314 / 1322 | **Phase 10's date boundary precedent** |
-| `ConfirmModal` | 1447 | **Phase 10** |
-| `UndoStack` | 1513 | **Phase 10's apply-template undo entry** |
-| `TaskDetailsModal` | 1558 | Phase 7 |
-| `CreateTagModal` | 1631 | |
-| `AddTaskModal` | 1700 | |
-| `SaveTemplateModal` | 1805 | |
-| `TaskMenuModal` | 1854 | |
-| `renderWeekSection` (header now carries `[Save as Template] [Template Menu]`) | 2056 | |
-| `buildTaskRow` | 2184 | |
-| `formatTemplateDate` | 2543 | |
-| `TemplateMenuModal` | 2560 | |
-| `CHECKBOX_RE` | 3030 | archive navigator done/total |
-| `recordCompletion` / `removeCompletion` | 5318 / 5325 | **Phase 10 — applying over a done day** |
-| `notifyCompletionChange` | 5373 | |
-| `deleteTag` | 5480 | |
-| `saveWeekAsTemplate` / `deleteTemplate` | 5506 / 5521 | Phase 10 reads `data.templates` the same way |
-| `registerWeekWidget` | 5702 | |
-| `refreshWorkListViews` (in-place, synchronous) | 5876 | **Phase 10** |
+| `weekBoardRowClassForCount` | 1346 | the one definition of board day grouping, live board and template preview alike |
+| `ConfirmModal` | 1456 | **Phase 10** |
+| `UndoStack` | 1522 | **Phase 10's apply-template undo entry** |
+| `TaskDetailsModal` | 1567 | Phase 7 |
+| `CreateTagModal` | 1640 | |
+| `AddTaskModal` | 1709 | |
+| `TemplateNameModal` (save *and* rename) | 1816 | |
+| `TaskMenuModal` | 1873 | |
+| `renderWeekSection` (header now carries `[Save as Template] [Template Menu]`) | 2075 | |
+| `buildTaskRow` | 2226 | |
+| `formatTemplateDate` | 2569 | |
+| `TemplateMenuModal` | 2586 | |
+| `CHECKBOX_RE` | 3090 | archive navigator done/total |
+| `recordCompletion` / `removeCompletion` | 5378 / 5385 | **Phase 10 — applying over a done day** |
+| `notifyCompletionChange` | 5433 | |
+| `deleteTag` | 5540 | |
+| `saveWeekAsTemplate` / `renameTemplate` / `deleteTemplate` | 5566 / 5581 / 5589 | Phase 10 reads `data.templates` the same way |
+| `registerWeekWidget` | 5770 | |
+| `refreshWorkListViews` (in-place, synchronous) | 5944 | **Phase 10** |
 
 ## Measured analysis — the DOM-freeze concern
 

@@ -1804,34 +1804,44 @@ class AddTaskModal extends Modal {
 }
 
 /**
- * Session C, Phase 8: opened from a week section's "Save as Template"
- * button (see `TaskMenuModal#renderWeekSection`). Name-only — refuses an
- * empty name and refuses a case-insensitive duplicate against
- * `data.templates`, mirroring `findTagByName`'s own case-insensitive
- * convention for "does this name already exist" rather than inventing a
- * second rule.
+ * The one name prompt for templates: a week section's "Save as Template"
+ * button (Phase 8) and the Template Menu row's rename button both open
+ * it, differing only in title, confirm label, prefilled name, and what
+ * `onSubmit` does with the result. Shipped as a save-only
+ * `SaveTemplateModal`; generalized when rename arrived so there is a
+ * single definition of "is this name empty or already taken" rather than
+ * two that can drift. Duplicates are matched case-insensitively,
+ * mirroring `findTagByName`'s own convention for the same question.
  */
-class SaveTemplateModal extends Modal {
-	constructor(app, plugin, week, onSaved) {
+class TemplateNameModal extends Modal {
+	constructor(app, plugin, { title, confirmText, initialName = '', excludeId = null, onSubmit }) {
 		super(app);
 		this.plugin = plugin;
-		this.week = week;
-		this.onSaved = onSaved;
+		this.titleText = title;
+		this.confirmText = confirmText;
+		this.initialName = initialName;
+		// The template being renamed, excluded from the duplicate check
+		// so re-confirming a template's existing name is not rejected as
+		// a collision with itself. `null` when naming a brand-new one.
+		this.excludeId = excludeId;
+		this.onSubmit = onSubmit;
 	}
 
 	onOpen() {
-		this.titleEl.setText('Save as Template');
+		this.titleEl.setText(this.titleText);
 		const { contentEl } = this;
 
 		const nameRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		nameRow.createEl('label', { text: 'Name' });
 		const nameInput = nameRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		nameInput.value = this.initialName;
 		nameInput.focus();
+		nameInput.select();
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
-		const saveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Save' });
+		const confirmBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: this.confirmText });
 		const submit = () => {
 			const name = nameInput.value.trim();
 			if (!name) {
@@ -1839,17 +1849,17 @@ class SaveTemplateModal extends Modal {
 				return;
 			}
 			const lower = name.toLowerCase();
-			const duplicate = (this.plugin.data.templates || []).some((t) => t.name.toLowerCase() === lower);
+			const duplicate = (this.plugin.data.templates || []).some(
+				(t) => t.id !== this.excludeId && t.name.toLowerCase() === lower
+			);
 			if (duplicate) {
 				new Notice(`[work-dashboard] a template named "${name}" already exists`);
 				return;
 			}
-			const template = this.plugin.saveWeekAsTemplate(name, this.week);
-			new Notice(`[work-dashboard] saved template "${name}"`);
-			if (this.onSaved) this.onSaved(template);
+			this.onSubmit(name);
 			this.close();
 		};
-		saveBtn.addEventListener('click', submit);
+		confirmBtn.addEventListener('click', submit);
 		nameInput.addEventListener('keydown', (e) => {
 			if (e.key === 'Enter') submit();
 		});
@@ -2076,7 +2086,14 @@ class TaskMenuModal extends Modal {
 		const headerActions = header.createDiv({ cls: 'work-tm-week-actions' });
 		const saveTplBtn = headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Save as Template' });
 		saveTplBtn.addEventListener('click', () => {
-			new SaveTemplateModal(this.app, this.plugin, week).open();
+			new TemplateNameModal(this.app, this.plugin, {
+				title: 'Save as Template',
+				confirmText: 'Save',
+				onSubmit: (name) => {
+					this.plugin.saveWeekAsTemplate(name, week);
+					new Notice(`[work-dashboard] saved template "${name}"`);
+				},
+			}).open();
 		});
 		const tplMenuBtn = headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Template Menu' });
 		tplMenuBtn.addEventListener('click', () => {
@@ -2686,6 +2703,28 @@ class TemplateMenuModal extends Modal {
 				listEl.querySelectorAll('.work-tplm-row').forEach((el) => el.removeClass('is-selected'));
 				row.addClass('is-selected');
 				this.renderPreview();
+			});
+
+			const renameBtn = row.createEl('button', {
+				cls: 'work-btn work-btn-ghost work-tplm-rename-btn',
+				text: '✎',
+				attr: { title: `Rename template "${template.name}"` },
+			});
+			renameBtn.addEventListener('click', (e) => {
+				e.stopPropagation(); // otherwise bubbles to `main`'s click-to-select handler above
+				new TemplateNameModal(this.app, this.plugin, {
+					title: 'Rename Template',
+					confirmText: 'Rename',
+					initialName: template.name,
+					excludeId: template.id,
+					onSubmit: (name) => {
+						this.plugin.renameTemplate(template.id, name);
+						// Repaints the row's own label and, through
+						// `renderList`'s closing `renderPreview`, the
+						// preview heading that also carries the name.
+						this.renderList(listEl);
+					},
+				}).open();
 			});
 
 			const deleteBtn = row.createEl('button', {
@@ -5536,6 +5575,14 @@ module.exports = class WorkDashboard extends Plugin {
 		this.data.templates.push(template);
 		this.scheduleSave();
 		return template;
+	}
+
+	/** Renames a template in place. Its `id` is what every other reference uses (`settings.defaultTemplateId`, a Template Menu selection), so a rename never has to be propagated anywhere. Name validation belongs to `TemplateNameModal`, which is the only caller. */
+	renameTemplate(templateId, name) {
+		const template = (this.data.templates || []).find((t) => t.id === templateId);
+		if (!template) return;
+		template.name = name;
+		this.scheduleSave();
 	}
 
 	/** Removes a template outright. No retroactive handling of `settings.defaultTemplateId` here — nothing writes that key until Phase 10, so it cannot yet point at a deleted template. */
