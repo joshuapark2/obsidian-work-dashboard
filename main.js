@@ -1677,26 +1677,39 @@ class TaskMenuModal extends Modal {
 
 	/**
 	 * Control+Z / Command+Z undoes the last structural operation;
-	 * +Shift redoes it. Skipped entirely while focus is inside an
-	 * `INPUT` or `TEXTAREA` -- the browser's own native per-field undo
-	 * already handles everything typed there, including a Shift+Enter
-	 * line break, and intercepting it here would fight that rather than
-	 * complement it (see the plan's design decisions).
+	 * +Shift redoes it. Registered on `this.scope` (every `Modal` gets
+	 * one from Obsidian's `Component` base) rather than a plain
+	 * `addEventListener` on `modalEl` -- Obsidian's own command hotkeys
+	 * (e.g. the editor's built-in undo/redo, also bound to Mod+Z) are
+	 * matched by a document-level *capture*-phase listener that calls
+	 * `stopPropagation`, which runs before any bubble-phase listener on
+	 * an element inside the modal ever sees the event. A `Modal`'s scope
+	 * is pushed onto Obsidian's own keymap stack while the modal is open
+	 * and is checked *before* those global hotkeys -- the same mechanism
+	 * that already lets Escape close this modal -- so registering here
+	 * is the only way to reliably win that race.
+	 *
+	 * Skipped entirely while focus is inside an `INPUT` or `TEXTAREA` --
+	 * the browser's own native per-field undo already handles everything
+	 * typed there, including a Shift+Enter line break, and intercepting
+	 * it here would fight that rather than complement it (see the plan's
+	 * design decisions).
 	 */
 	attachUndoKeyHandler() {
-		this.modalEl.addEventListener('keydown', (e) => {
-			if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey)) return;
+		const handleKey = (isRedo) => (e) => {
 			const targetTag = e.target && e.target.tagName;
-			if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return;
-			e.preventDefault();
+			if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return true; // let it fall through to native field undo
 			// Each pushed entry's own `undo`/`redo` closure re-renders
 			// (or, for indent/outdent, patches the DOM directly) exactly
 			// as much as that operation needs -- not uniformly here, so
 			// an indent/outdent undo doesn't pay a full rebuild and lose
 			// focus on the row being edited.
-			if (e.shiftKey) this.undoStack.redo();
+			if (isRedo) this.undoStack.redo();
 			else this.undoStack.undo();
-		});
+			return false; // tells Obsidian's keymap to preventDefault + stopPropagation
+		};
+		this.scope.register(['Mod'], 'z', handleKey(false));
+		this.scope.register(['Mod', 'Shift'], 'z', handleKey(true));
 	}
 
 	onClose() {
