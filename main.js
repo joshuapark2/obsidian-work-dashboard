@@ -4557,8 +4557,11 @@ module.exports = class WorkDashboard extends Plugin {
 		this.seedIdCounter();
 		this.dedupeItemIds();
 
-		this.registerMarkdownCodeBlockProcessor('work-calendar', (source, el) => {
-			this.renderCalendarWidget(el);
+		// Every processor takes `ctx` so its widget can check
+		// `ctx.sourcePath` against the note its role is configured to use
+		// — see `fenceIsOnRoleNote`.
+		this.registerMarkdownCodeBlockProcessor('work-calendar', (source, el, ctx) => {
+			this.renderCalendarWidget(el, ctx);
 		});
 
 		this.registerMarkdownCodeBlockProcessor('work-week', (source, el, ctx) => {
@@ -4569,8 +4572,8 @@ module.exports = class WorkDashboard extends Plugin {
 			this.renderNextWeekWidget(el, ctx);
 		});
 
-		this.registerMarkdownCodeBlockProcessor('work-archive', (source, el) => {
-			this.renderArchiveNavigator(el);
+		this.registerMarkdownCodeBlockProcessor('work-archive', (source, el, ctx) => {
+			this.renderArchiveNavigator(el, ctx);
 		});
 
 		this.registerMarkdownCodeBlockProcessor('work-heatmap', (source, el, ctx) => {
@@ -5042,32 +5045,84 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/**
 	 * Renders the Phase 2 empty state in place of a fence's real widget,
-	 * when the note the fence depends on is unset, invalid, or — per the
-	 * Phase 3/4 deviation below — missing one or more of its own required
-	 * blocks (`dashboardFileReady`/`archiveFileReady` cover all three the
-	 * same way, so this message does too). Every gated fence
-	 * (`work-calendar`, `work-week`, `work-week-next`, `work-heatmap` on
-	 * the dashboard note; `work-archive` on the archive note) shares this
-	 * exact message and class so the first-run experience is identical
-	 * across all five.
+	 * when the note that fence's role depends on is unset, invalid, or —
+	 * per the Phase 3/4 deviation below — missing one or more of its own
+	 * required blocks (`dashboardFileReady`/`archiveFileReady` cover all
+	 * three the same way; `roleNotReadyMessage` tells them apart for the
+	 * reader). Gated fences are `work-calendar`, `work-week`,
+	 * `work-week-next` and `work-heatmap` on the dashboard note, and
+	 * `work-archive` on the archive note.
+	 *
+	 * Phase 2 deliberately gave all five one identical message, so the
+	 * first-run experience read the same everywhere. That is now traded
+	 * for naming the configured path: the three causes are fixed in
+	 * different places, and a path that quietly stopped matching — a note
+	 * moved outside Obsidian, which fires no `vault.on('rename')` for
+	 * `handleVaultRename` to follow — is undiagnosable from a message
+	 * that never says which path it means.
 	 */
-	renderSettingsPrompt(el) {
+	renderSettingsPrompt(el, roleLabel, configuredPath) {
+		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
+		container.setText(this.roleNotReadyMessage(roleLabel, configuredPath));
+		return container;
+	}
+
+	/** Why `dashboardFileReady()`/`archiveFileReady()` returned false, as a sentence naming `configuredPath`. The three branches mirror what those checks actually test: a path never set, a path that no longer resolves to a markdown file, and a note that resolves but is missing blocks its role owns. */
+	roleNotReadyMessage(roleLabel, configuredPath) {
+		if (!configuredPath) {
+			return `[work-dashboard] No ${roleLabel} note is set — open Settings → Work Dashboard to choose one.`;
+		}
+		if (!resolveMarkdownFile(this.app.vault, configuredPath)) {
+			return `[work-dashboard] The configured ${roleLabel} note no longer exists: ${configuredPath} — open Settings → Work Dashboard to repoint it.`;
+		}
+		return `[work-dashboard] The configured ${roleLabel} note is missing one or more of its blocks: ${configuredPath} — open Settings → Work Dashboard to finish inserting them.`;
+	}
+
+	/**
+	 * The location gate: a fence only drives its widget from inside the
+	 * note its own role is configured to use.
+	 *
+	 * The code block processors register by *language*, so a `work-week`
+	 * fence renders in any note in the vault. Before this gate, every
+	 * check asked only whether the configured note was healthy, never
+	 * whether the fence being rendered was in it — so a copy of the fence
+	 * in some other note drew a fully live board, Task Menu and Roll Week
+	 * included, writing to the same data while the configured note sat
+	 * elsewhere unseen. Edits made through such a copy also never
+	 * appeared to take effect, since `refreshWorkListViews` only refreshes
+	 * leaves whose path matches the configured note.
+	 *
+	 * A context with no readable `sourcePath` counts as a match rather
+	 * than a mismatch — the same optimistic default `isRoleComplete`
+	 * takes for a path it has not checked. This gate exists to catch a
+	 * fence that is provably somewhere else, not to refuse one whose
+	 * location cannot be determined.
+	 */
+	fenceIsOnRoleNote(ctx, configuredPath) {
+		const sourcePath = ctx && typeof ctx.sourcePath === 'string' ? ctx.sourcePath : '';
+		if (!sourcePath) return true;
+		return sourcePath === configuredPath;
+	}
+
+	/** The location gate's empty state: this fence is in some other note, so it stays inert and names the note that owns it. Never reached with an unset or unresolvable `configuredPath` — the role-readiness gate runs first and owns both of those cases. */
+	renderWrongNotePrompt(el, roleLabel, configuredPath) {
 		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
 		container.setText(
-			'[work-dashboard] Open Settings → Work Dashboard — set your dashboard and archive note paths, or finish inserting their missing blocks'
+			`[work-dashboard] This block is inactive here — it only works inside the configured ${roleLabel} note, which is: ${configuredPath}`
 		);
 		return container;
 	}
 
 	/**
-	 * Phase 6: the dashboard-role fences' second gate, checked only once
-	 * `dashboardFileReady()` already passed — paths are valid and
-	 * complete, but `settings.startDate` has never been set, so there is
-	 * no anchored This Week/Next Week yet to show as final rather than
-	 * provisional. Distinct from `renderSettingsPrompt` so the two never
-	 * show at once for the same fence: a path problem always reads as
-	 * the path message, and only a note that is otherwise fully ready
-	 * ever reads as this one.
+	 * Phase 6: the dashboard-role fences' last gate, checked only once
+	 * `dashboardFileReady()` and the location gate have both passed —
+	 * the path is valid and complete and this fence is in it, but
+	 * `settings.startDate` has never been set, so there is no anchored
+	 * This Week/Next Week yet to show as final rather than provisional.
+	 * Distinct from the two prompts above so no two ever show at once for
+	 * the same fence: a path problem always reads as the path message, a
+	 * fence in the wrong note always reads as the location message, and
+	 * only a fence that is otherwise fully ready ever reads as this one.
 	 */
 	renderStartingPointPrompt(el) {
 		const container = el.createDiv({ cls: 'work-dashboard work-dashboard-placeholder' });
@@ -5078,7 +5133,11 @@ module.exports = class WorkDashboard extends Plugin {
 	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, left to right), label, and board. */
 	renderWeekWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
-			this.renderSettingsPrompt(el);
+			this.renderSettingsPrompt(el, 'dashboard', WORK_LIST_PATH);
+			return;
+		}
+		if (!this.fenceIsOnRoleNote(ctx, WORK_LIST_PATH)) {
+			this.renderWrongNotePrompt(el, 'dashboard', WORK_LIST_PATH);
 			return;
 		}
 		if (!this.data.settings.startDate) {
@@ -5121,7 +5180,11 @@ module.exports = class WorkDashboard extends Plugin {
 	/** Renders the Next Week widget: board only, no toolbar. */
 	renderNextWeekWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
-			this.renderSettingsPrompt(el);
+			this.renderSettingsPrompt(el, 'dashboard', WORK_LIST_PATH);
+			return;
+		}
+		if (!this.fenceIsOnRoleNote(ctx, WORK_LIST_PATH)) {
+			this.renderWrongNotePrompt(el, 'dashboard', WORK_LIST_PATH);
 			return;
 		}
 		if (!this.data.settings.startDate) {
@@ -5137,9 +5200,13 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/** Entry point for the work-calendar fence: owns a view-only { year, month } closure and re-renders just this widget's container on navigation, event save, or delete. */
-	renderCalendarWidget(el) {
+	renderCalendarWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
-			this.renderSettingsPrompt(el);
+			this.renderSettingsPrompt(el, 'dashboard', WORK_LIST_PATH);
+			return;
+		}
+		if (!this.fenceIsOnRoleNote(ctx, WORK_LIST_PATH)) {
+			this.renderWrongNotePrompt(el, 'dashboard', WORK_LIST_PATH);
 			return;
 		}
 		if (!this.data.settings.startDate) {
@@ -5883,9 +5950,13 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/** Entry point for the work-archive fence: owns a view-only { selectedMonth, selectedWeekHeading } closure and re-renders just this widget's container on navigation. */
-	renderArchiveNavigator(el) {
+	renderArchiveNavigator(el, ctx) {
 		if (!this.archiveFileReady()) {
-			this.renderSettingsPrompt(el);
+			this.renderSettingsPrompt(el, 'archive', ARCHIVE_PATH);
+			return;
+		}
+		if (!this.fenceIsOnRoleNote(ctx, ARCHIVE_PATH)) {
+			this.renderWrongNotePrompt(el, 'archive', ARCHIVE_PATH);
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-archive-widget' });
@@ -6429,7 +6500,11 @@ module.exports = class WorkDashboard extends Plugin {
 	 */
 	renderHeatmapWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
-			this.renderSettingsPrompt(el);
+			this.renderSettingsPrompt(el, 'dashboard', WORK_LIST_PATH);
+			return;
+		}
+		if (!this.fenceIsOnRoleNote(ctx, WORK_LIST_PATH)) {
+			this.renderWrongNotePrompt(el, 'dashboard', WORK_LIST_PATH);
 			return;
 		}
 		if (!this.data.settings.startDate) {
