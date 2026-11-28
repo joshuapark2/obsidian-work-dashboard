@@ -1510,7 +1510,12 @@ textarea.work-tm-row-text {
 
 .work-tplm-search {
 	width: 100%;
-	flex-shrink: 0;
+	/* `flex: 0 0 auto`, not just `flex-shrink: 0`: this input also carries
+	   `.work-tm-text-input`, whose `flex: 1` means *grow* in this flex
+	   column, so the box was stretching to several times the height of
+	   the sort select beside it. Pinned to its content height — the same
+	   height that select gets — while `width: 100%` keeps it full-width. */
+	flex: 0 0 auto;
 }
 
 /* The sort row is `.work-tm-field-row`, whose own bottom margin would
