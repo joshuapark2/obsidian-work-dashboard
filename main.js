@@ -1331,6 +1331,25 @@ function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
 }
 
 /**
+ * Grid class for one board row, keyed on that row's own card count, not
+ * its position: every 3-card row (there can be two of them under a 7-day
+ * layout) gets `-row-top`'s 3-column grid, a 2-card row gets
+ * `-row-bottom`'s 2-column grid, and the 3/3/1 case's trailing 1-card row
+ * gets the full-width `-row-single`.
+ *
+ * Lifted out of `renderWeekBoard`'s own closure so `TemplateMenuModal`'s
+ * read-only preview groups days through this exact rule rather than a
+ * second grid of its own — the preview was laying all seven days out in
+ * one left-to-right strip while the live board grouped them 3/3/1, so a
+ * template never previewed as the week it would actually apply.
+ */
+function weekBoardRowClassForCount(count) {
+	if (count === 3) return 'work-week-board-row-top';
+	if (count === 2) return 'work-week-board-row-bottom';
+	return 'work-week-board-row-single';
+}
+
+/**
  * Renders the weekday grid for `week` into `containerEl`. One rule, for
  * any `dayOrder()` length: chunk into rows of three, and stretch the final
  * row to fill the width. Five days give 3/2 — the existing `-row-top` /
@@ -1343,19 +1362,9 @@ function renderDayCard(boardEl, week, dayKey, plugin, ctx) {
 function renderWeekBoard(containerEl, week, plugin, ctx) {
 	const board = containerEl.createDiv({ cls: 'work-week-board' });
 	const days = dayOrder();
-	// Class keyed on each row's own card count, not its position: every
-	// 3-card row (there can be two of them under a 7-day layout) gets
-	// `-row-top`'s 3-column grid, a 2-card row gets `-row-bottom`'s
-	// 2-column grid, and the 3/3/1 case's trailing 1-card row gets the
-	// new full-width `-row-single`.
-	const rowClassForCount = (count) => {
-		if (count === 3) return 'work-week-board-row-top';
-		if (count === 2) return 'work-week-board-row-bottom';
-		return 'work-week-board-row-single';
-	};
 	for (let i = 0; i < days.length; i += 3) {
 		const rowDays = days.slice(i, i + 3);
-		const row = board.createDiv({ cls: `work-week-board-row ${rowClassForCount(rowDays.length)}` });
+		const row = board.createDiv({ cls: `work-week-board-row ${weekBoardRowClassForCount(rowDays.length)}` });
 		for (const dayKey of rowDays) {
 			renderDayCard(row, week, dayKey, plugin, ctx);
 		}
@@ -2731,14 +2740,26 @@ class TemplateMenuModal extends Modal {
 			header.createEl('p', { cls: 'work-tplm-preview-note', text: template.note });
 		}
 
-		const daysWrap = container.createDiv({ cls: 'work-tplm-preview-days' });
-		for (const dayKey of dayOrder()) {
-			const info = DAY_INFO[dayKey];
-			const dayEl = daysWrap.createDiv({ cls: 'work-tplm-preview-day' });
-			dayEl.style.borderTopColor = info.color;
-			dayEl.createDiv({ cls: 'work-tplm-preview-day-header', text: info.name });
-			const list = dayEl.createEl('ul', { cls: 'work-item-list work-tplm-preview-list' });
-			this.renderPreviewItems(list, (template.days || {})[dayKey] || []);
+		// Same containers and the same row-grouping rule the live board
+		// uses (`work-week-board` + `weekBoardRowClassForCount`), so a
+		// seven-day template previews as 3/3/1 and a five-day one as
+		// 3/2 — matching what applying it will actually look like.
+		// Day cards carry no date: a template has no `monday` to derive
+		// one from, which is the only thing this drops versus
+		// `renderDayCard`.
+		const board = container.createDiv({ cls: 'work-week-board' });
+		const days = dayOrder();
+		for (let i = 0; i < days.length; i += 3) {
+			const rowDays = days.slice(i, i + 3);
+			const row = board.createDiv({ cls: `work-week-board-row ${weekBoardRowClassForCount(rowDays.length)}` });
+			for (const dayKey of rowDays) {
+				const info = DAY_INFO[dayKey];
+				const card = row.createDiv({ cls: 'work-day-card' });
+				card.style.borderLeftColor = info.color;
+				card.createDiv({ cls: 'work-day-card-header', text: info.name });
+				const list = card.createEl('ul', { cls: 'work-item-list work-item-list-root work-tplm-preview-list' });
+				this.renderPreviewItems(list, (template.days || {})[dayKey] || []);
+			}
 		}
 	}
 

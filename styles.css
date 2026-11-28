@@ -318,6 +318,12 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.6em;
+	/* Matches `.work-tm-field-row`'s own bottom margin, so the gap
+	   between this header and the Week note row below it is the same
+	   gap every other stacked row in the modal uses. Without it the
+	   header's `h3` (margin zeroed below) sits flush against that
+	   row's input. */
+	margin-bottom: 0.6em;
 }
 
 .work-tm-week-header h3 {
@@ -1466,15 +1472,29 @@ textarea.work-tm-row-text {
 
 .work-tplm-modal {
 	width: 90vw;
-	max-width: 1100px;
+	/* Same ceiling as `.work-tm-modal`: the preview is a full week board
+	   at the live board's own 3/3/1 grouping, which needs the same room
+	   the Task Menu's own week sections get rather than being squeezed
+	   into three narrow columns. */
+	max-width: 1400px;
 	min-width: 480px;
 	min-height: 420px;
 }
 
+/*
+ * Fixed height, not content-driven. The left column is a flex column, so
+ * while this grid sized itself to its content, a growing template list
+ * both stretched the modal and squeezed the search box and sort row above
+ * it (neither had `flex-shrink: 0`). Pinning the layout's height means
+ * the search box, the sort row and the list box all keep the same
+ * geometry at one template and at fifty — the list simply holds empty
+ * space until there is enough to scroll.
+ */
 .work-tplm-layout {
 	display: grid;
 	grid-template-columns: 280px 1fr;
 	gap: 1em;
+	height: 65vh;
 }
 
 .work-tplm-left {
@@ -1482,17 +1502,33 @@ textarea.work-tm-row-text {
 	flex-direction: column;
 	gap: 0.6em;
 	min-width: 0;
+	/* Lets `.work-tplm-list` below actually shrink to this column's own
+	   height instead of overflowing it (a flex item's default
+	   `min-height: auto` floors it at its content height). */
+	min-height: 0;
 }
 
 .work-tplm-search {
 	width: 100%;
+	flex-shrink: 0;
+}
+
+/* The sort row is `.work-tm-field-row`, whose own bottom margin would
+   double up against this column's `gap` — zeroed for uniform spacing,
+   and pinned against the same shrink the search box was taking. */
+.work-tplm-left .work-tm-field-row {
+	margin-bottom: 0;
+	flex-shrink: 0;
 }
 
 .work-tplm-list {
 	display: flex;
 	flex-direction: column;
 	gap: 0.3em;
-	max-height: 55vh;
+	/* Fills whatever the fixed layout height leaves after the search box
+	   and sort row, so this is the one box that scrolls. */
+	flex: 1;
+	min-height: 0;
 	overflow-y: auto;
 }
 
@@ -1535,7 +1571,7 @@ textarea.work-tm-row-text {
 
 .work-tplm-right {
 	min-width: 0;
-	max-height: 65vh;
+	min-height: 0;
 	overflow-y: auto;
 	border-left: 1px solid var(--background-modifier-border);
 	padding-left: 1em;
@@ -1551,24 +1587,12 @@ textarea.work-tm-row-text {
 	margin: 0 0 0.8em;
 }
 
-.work-tplm-preview-days {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-	gap: 0.6em;
-}
-
-.work-tplm-preview-day {
-	background: var(--background-secondary);
-	border-top: 3px solid var(--background-modifier-border);
-	border-radius: var(--radius-m, 6px);
-	padding: 0.5em 0.6em;
-	min-width: 0;
-}
-
-.work-tplm-preview-day-header {
-	font-weight: 600;
-	margin-bottom: 0.4em;
-}
+/* The preview board itself carries `.work-week-board` and the live
+   board's own `.work-week-board-row-*` classes (see
+   `renderTemplatePreview`), so day grouping — 3/3/1 under a seven-day
+   layout, 3/2 under five — is the same rule in both places rather than a
+   second grid that happened to look different. Nothing to add here but a
+   hook for the read-only overrides below. */
 
 /* Read-only: a template item has no `done` at all (see
    `stripItemsForTemplate`), so a subtask's checkbox in this preview is
