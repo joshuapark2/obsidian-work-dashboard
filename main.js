@@ -5240,11 +5240,26 @@ module.exports = class WorkDashboard extends Plugin {
 	 * the same state is the documented way to force a markdown view to
 	 * recreate itself; it is only called on modal close, not during normal
 	 * board interaction, so it is not a performance concern.
+	 *
+	 * Reported not to refresh Live Preview specifically (Reading mode was
+	 * not reported broken). Best-effort, unverified-live addition: a
+	 * no-op `vault.process` rewrite of the file's own current text runs
+	 * first, on the theory that Obsidian's Live Preview embed-widget
+	 * cache for a registered code-block processor may be keyed off the
+	 * file's content hash/mtime rather than torn down by the view
+	 * recreation alone — since Task Menu edits never touch the note's
+	 * text, that identity never otherwise changes. Writing back the
+	 * exact text that is already there does not create any visible diff
+	 * or touch undo history beyond Obsidian's own file-write bookkeeping.
 	 */
 	async refreshWorkListViews() {
+		const file = resolveMarkdownFile(this.app.vault, WORK_LIST_PATH);
+		if (file) {
+			await this.app.vault.process(file, (currentText) => currentText);
+		}
 		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
-			const file = leaf.view && leaf.view.file;
-			return file && file.path === WORK_LIST_PATH;
+			const leafFile = leaf.view && leaf.view.file;
+			return leafFile && leafFile.path === WORK_LIST_PATH;
 		});
 		for (const leaf of leaves) {
 			const state = leaf.getViewState();
