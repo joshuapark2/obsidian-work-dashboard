@@ -164,6 +164,20 @@
 	   path below -- the `MarkdownRenderer` branch forces its own hard
 	   break instead and does not depend on this rule. */
 	white-space: pre-wrap;
+	/* Phase 7: every row's text opens Task Details on click (see
+	   `renderDayItems`), not just rows that already carry a
+	   description -- the pointer cursor is the only hint of that, so it
+	   is unconditional rather than gated on `item.description`. */
+	cursor: pointer;
+}
+
+/* Phase 7: marks a row that already carries a description. Sits between
+   the text and the tag chip; decorative only -- the click target stays
+   `.work-item-text` above, not this glyph. */
+.work-item-desc-glyph {
+	flex-shrink: 0;
+	font-size: 0.85em;
+	opacity: 0.75;
 }
 
 .work-item-text > p {
@@ -1411,4 +1425,20 @@ textarea.work-tm-row-text {
 	align-items: center;
 	gap: 0.6em;
 	margin: 1em 0;
+}
+
+/* Session C, Phase 7: TaskDetailsModal's read-only title/tag display. */
+.work-td-readonly {
+	flex: 1;
+	min-width: 0;
+	padding: 0.3em 0.1em;
+	color: var(--text-normal);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.work-td-hint {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	margin: 0 0 0.8em;
 }

@@ -1227,6 +1227,27 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 
 		const textEl = row.createSpan({ cls: 'work-item-text' });
 		renderItemText(textEl, item.text, plugin, ctx);
+		// Phase 7: opens Task Details for this item. A sibling of
+		// `work-item-checkbox` above, not a wrapper around it, so a
+		// click here can never also toggle the checkbox. The pointer
+		// cursor (styles.css) is unconditional -- every row's text is a
+		// click target, not just rows that already carry a description,
+		// since this is also how a description gets added in the first
+		// place.
+		textEl.addEventListener('click', () => {
+			new TaskDetailsModal(plugin.app, plugin, item).open();
+		});
+
+		// Phase 7: a persistent glyph marking a row that already carries
+		// a description, so the affordance above is discoverable even
+		// when nothing is expanded to show it (unlike the Task Menu
+		// row's own toggle button, there is no open/closed state here --
+		// the board has no equivalent of the Task Menu's inline
+		// description row to toggle).
+		if (item.description) {
+			const glyph = row.createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
+			glyph.setAttribute('title', 'Has a description');
+		}
 
 		const tagName = tagNameFor(item.tagId, tags);
 		if (tagName) {
@@ -1478,6 +1499,82 @@ class UndoStack {
 		this.cursor++;
 		this.entries[this.cursor].redo();
 		return true;
+	}
+}
+
+/**
+ * Phase 7: opened by clicking a board item's own text (`.work-item-text`,
+ * see `renderDayItems`). Title and tag are shown read-only, with a line
+ * pointing back at the Task Menu for structural edits — this modal only
+ * ever touches `item.description`. There is no Cancel/Save pair: the
+ * description is written to `item.description` in `onClose`, which
+ * Obsidian calls on every close path (the "Done" button below, Esc, or an
+ * outside click alike), matching the plan's "editable and saved on close."
+ */
+class TaskDetailsModal extends Modal {
+	constructor(app, plugin, item) {
+		super(app);
+		this.plugin = plugin;
+		this.item = item;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Task Details');
+		const { contentEl } = this;
+
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		titleRow.createEl('label', { text: 'Title' });
+		titleRow.createDiv({ cls: 'work-td-readonly', text: this.item.text || '' });
+
+		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		tagRow.createEl('label', { text: 'Tag' });
+		const tagEl = tagRow.createDiv({ cls: 'work-td-readonly' });
+		const tagName = tagNameFor(this.item.tagId, this.plugin.data.tags);
+		if (tagName) {
+			const tag = (this.plugin.data.tags || []).find((t) => t.id === this.item.tagId);
+			const chip = tagEl.createSpan({ cls: 'work-item-tag-chip', text: tagName });
+			if (tag && tag.color) chip.style.backgroundColor = tag.color;
+		} else {
+			tagEl.setText('None');
+		}
+
+		contentEl.createEl('p', {
+			cls: 'work-td-hint',
+			text: 'Edit the title or tag from the Task Menu.',
+		});
+
+		// Same shared single-line-growing textarea idiom as the Task
+		// Menu row's own description field (see `buildTaskRow`), not a
+		// new input type.
+		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
+		descRow.createEl('label', { text: 'Description' });
+		this.descTextarea = descRow.createEl('textarea', {
+			cls: 'work-tm-text-input work-tm-description-input',
+			attr: { placeholder: 'Optional', rows: '1' },
+		});
+		this.descTextarea.value = this.item.description || '';
+		this.descTextarea.addEventListener('input', () => autoGrowTextarea(this.descTextarea));
+		this.descTextarea.focus();
+		// `scrollHeight` reads 0 against a still-detached textarea --
+		// deferred one tick past `onOpen`'s synchronous DOM build, the
+		// same reason `renderDayList` sizes the Task Menu's own
+		// description textareas in a pass after they are appended.
+		window.setTimeout(() => autoGrowTextarea(this.descTextarea), 0);
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const doneBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Done' });
+		doneBtn.addEventListener('click', () => this.close());
+	}
+
+	onClose() {
+		this.item.description = this.descTextarea.value.trim() || undefined;
+		this.contentEl.empty();
+		this.plugin.scheduleSave();
+		// Phase 7: the widget registry rerender, not the old
+		// `setViewState` round trip (see the cross-phase deviation) --
+		// this repaints every open board in place, glyph included,
+		// without disturbing the reader's scroll position.
+		this.plugin.refreshWorkListViews();
 	}
 }
 
