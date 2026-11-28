@@ -2577,25 +2577,16 @@ const CHECKBOX_RE = /^\s*- \[([ xX])\]/;
 const ATX_HEADING_RE = /^(#{1,6})\s/;
 
 /**
- * True for the archive note's own title (`# Todo Archive History`) or a
- * `# 2025` year rollover — level-1 headings only. Close Dropdown leaves
- * these open so the `work-archive` navigator, which sits between the
- * title and the first month, stays on screen.
- */
-function isArchiveTitleHeading(line) {
-	const match = line.match(ATX_HEADING_RE);
-	return !!(match && match[1].length === 1);
-}
-
-/**
  * Obsidian FoldInfo for every level-3 (`### Week ...`) heading in an
  * archive note. `from`/`to` are 0-based inclusive document line numbers,
  * matching `MarkdownPreviewView.applyFoldInfo`. Levels 1 and 2 are
- * omitted on purpose: level 1 is the note's own title (see
- * `isArchiveTitleHeading`), and level 2 is `## <Month>`, which Close
- * Dropdown leaves expanded so a month's weeks collapse without the month
- * itself disappearing. Headings with no body (`to === from`) are omitted
- * because there is nothing to fold.
+ * omitted on purpose: level 1 is the note's own title (`# Todo Archive
+ * History`) or a `# 2025` year rollover, which Close Dropdown leaves open
+ * so the `work-archive` navigator sitting between the title and the first
+ * month stays on screen; level 2 is `## <Month>`, left expanded so a
+ * month's weeks collapse without the month itself disappearing. Headings
+ * with no body (`to === from`) are omitted because there is nothing to
+ * fold.
  */
 function archiveHeadingFoldInfo(text) {
 	const lines = typeof text === 'string' ? text.split('\n') : [];

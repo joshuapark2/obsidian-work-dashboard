@@ -36,7 +36,11 @@ Observed Nov 28, 2026. Re-verify at Phase 0 and record any delta as a deviation 
 
 Entries are filed in phase order, so "what do I need to know before Phase N" is one lookup. Entries belonging to no single phase sit at the end. Nothing here is ever edited away or deleted; a superseded entry gets a follow-up entry instead.
 
-*(Empty at planning time.)*
+**Phase 4 / Phase 6 — defects found in owner testing after both phases were committed.** Not deviations: both phases shipped as written. Recorded because the first one constrains every later phase. All owner-confirmed fixed, Nov 28, 2026.
+
+- **Phase 4's Control+Z never fired.** A bubble-phase `keydown` listener on the modal element cannot see it — Obsidian dispatches global command hotkeys from a document-level capture-phase listener that calls `stopPropagation()` first, so editor undo swallowed it before the modal saw anything. Now `this.scope.register(['Mod'], 'z', ...)` and `(['Mod', 'Shift'], 'z', ...)` on the modal's own `Scope`, which outranks global hotkeys while the modal is open. **Any later phase adding a modal hotkey must use `Scope`, not a DOM listener.**
+- **Phase 6's description row had two independent layout bugs.** The row's inner wrapper was named `work-tm-row-main`, which is also what `` `work-tm-row-${item.type}` `` produces on the `<li>` of a Main task, so the wrapper's `display: flex` also applied to the whole row and put the description beside the task line instead of under it — renamed to `work-tm-row-head`. Separately, `applyDescOpenState` set `display: block` inline, which overrode that row's own `display: flex` and block-stacked the textarea and its delete button; it now sets `flex`. **A new class under `work-tm-row-` must not collide with an `item.type` value.**
+- **Also added in the same pass, outside this plan's scope:** board fences are now inert outside the note their role is configured to use (`fenceIsOnRoleNote`). Testing a board in any note other than `settings.dashboardNotePath` now shows a placeholder naming the configured note rather than a live board. See `community-plugin-and-week-layouts.md` for the full entry.
 
 ## Shape of the change
 
