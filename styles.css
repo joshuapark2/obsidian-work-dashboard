@@ -862,8 +862,15 @@ textarea.work-tm-row-text {
 	box-shadow: 0 0 0 2px var(--interactive-accent);
 }
 
+/* `padding` matches the 2px `is-today` ring above, which is a box-shadow
+   and so is drawn *outside* the cell's own box, contributing nothing to
+   layout. Setting `overflow-x` to anything other than `visible` makes the
+   computed `overflow-y` `auto` too, so this element clips vertically as
+   well as horizontally — without the padding, the ring on a cell in the
+   grid's first or last row or column is cropped against that edge. */
 .work-heatmap-body {
 	overflow-x: auto;
+	padding: 2px;
 }
 
 .work-heatmap-year-wrap {

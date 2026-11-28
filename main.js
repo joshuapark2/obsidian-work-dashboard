@@ -4541,6 +4541,11 @@ module.exports = class WorkDashboard extends Plugin {
 		this.heatmapWidgets = new Set();
 		this.heatmapPendingDateKeys = new Set();
 		this.heatmapFrameScheduled = false;
+		// Every live `work-week`/`work-week-next` board registers itself
+		// here so `refreshWorkListViews` can redraw it in place when the
+		// Task Menu closes, instead of rebuilding the whole view and
+		// losing the reader's scroll position; see `registerWeekWidget`.
+		this.weekWidgets = new Set();
 
 		// Id hygiene must run before anything calls `nextId` this session
 		// (dry-run import aside, which never writes): seed the counter from
@@ -5136,7 +5141,11 @@ module.exports = class WorkDashboard extends Plugin {
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget' });
+		this.registerWeekWidget(container, ctx, (pass) => this.renderThisWeekBody(container, pass));
+	}
 
+	/** This Week's contents, rebuilt from scratch into an emptied `container` on every render. Split out of `renderWeekWidget` so `refreshWorkListViews` can redraw it in place; the fence's own gates stay in the entry point, matching how `renderHeatmapWidget` keeps its gates outside `widget.rerender`. `renderCtx` is this redraw's own component, not the block's — see `registerWeekWidget`. */
+	renderThisWeekBody(container, renderCtx) {
 		const toolbar = container.createDiv({ cls: 'work-week-toolbar' });
 
 		const rollBtn = toolbar.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Roll Week' });
@@ -5165,7 +5174,7 @@ module.exports = class WorkDashboard extends Plugin {
 		const label = container.createDiv({ cls: 'work-week-label' });
 		label.setText(weekRangeLabel(this.data.thisWeek));
 
-		renderWeekBoard(container, this.data.thisWeek, this, ctx);
+		renderWeekBoard(container, this.data.thisWeek, this, renderCtx);
 	}
 
 	/** Renders the Next Week widget: board only, no toolbar. */
@@ -5183,7 +5192,46 @@ module.exports = class WorkDashboard extends Plugin {
 			return;
 		}
 		const container = el.createDiv({ cls: 'work-dashboard work-week-widget work-week-widget-next' });
-		renderWeekBoard(container, this.data.nextWeek, this, ctx);
+		this.registerWeekWidget(container, ctx, (pass) => renderWeekBoard(container, this.data.nextWeek, this, pass));
+	}
+
+	/**
+	 * Registers one live week board so `refreshWorkListViews` can redraw
+	 * it in place, and draws it once. Same shape as `renderHeatmapWidget`'s
+	 * own registration: the widget joins a plugin-level set, and a
+	 * `MarkdownRenderChild` tied to `ctx` removes it again when Obsidian
+	 * tears the block down, so a closed or re-rendered note leaves nothing
+	 * behind. `renderBody` is responsible only for contents — this empties
+	 * `container` before each call.
+	 *
+	 * Each redraw gets its own child component, which is what `renderBody`
+	 * receives in place of `ctx`. `renderItemText` registers a
+	 * `MarkdownRenderChild` per markdown-rendered task, and those are only
+	 * released when whatever they were added to unloads: added straight to
+	 * `ctx`, a board redrawn on every Task Menu close would accumulate one
+	 * set per redraw, each holding an element `container.empty()` already
+	 * detached, until the block itself was torn down. Removing the previous
+	 * pass unloads that pass's children with it. Nothing on the board path
+	 * reads any other part of `ctx` — `addChild` is the whole contract —
+	 * and `ctx.sourcePath` is consumed earlier, by the fence's own gate.
+	 */
+	registerWeekWidget(container, ctx, renderBody) {
+		const child = new MarkdownRenderChild(container);
+		let pass = null;
+		const widget = {
+			container,
+			rerender: () => {
+				if (pass) child.removeChild(pass);
+				container.empty();
+				pass = new MarkdownRenderChild(container);
+				child.addChild(pass);
+				renderBody(pass);
+			},
+		};
+		this.weekWidgets.add(widget);
+		child.onunload = () => this.weekWidgets.delete(widget);
+		ctx.addChild(child);
+		widget.rerender();
 	}
 
 	openTaskMenu() {
@@ -5322,32 +5370,27 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Forces every open view onto the dashboard note to fully rebuild, so edits made in the
-	 * Task Menu modal (which mutates `this.data` directly, bypassing the
-	 * cached live-preview code block widgets) are visible in both Reading and
-	 * Live Preview mode as soon as the modal closes. `setViewState` back to
-	 * the same state is the documented way to force a markdown view to
-	 * recreate itself; it is only called on modal close, not during normal
-	 * board interaction, so it is not a performance concern.
+	 * Redraws every live week board, so edits made in the Task Menu modal
+	 * (which mutates `this.data` directly, bypassing what those boards
+	 * already drew) are visible as soon as the modal closes, in both
+	 * Reading and Live Preview mode.
 	 *
-	 * Only leaves showing `WORK_LIST_PATH` are refreshed. A board rendered
-	 * in some *other* note is left alone on purpose: the code block
-	 * processors register by language, so a `work-week` fence renders in
-	 * any note, but the configured dashboard note is the one this plugin
-	 * owns. If the board that needs refreshing is not at
-	 * `settings.dashboardNotePath`, the fix is to point that setting at
-	 * it, not to widen this filter.
+	 * This redraws the board elements themselves, through the registry
+	 * `registerWeekWidget` maintains, rather than recreating the view
+	 * around them. It used to round-trip each matching leaf through
+	 * `setViewState({type: 'empty'})` and back, which rebuilds the whole
+	 * markdown view: that discarded the reader's scroll position every
+	 * time the Task Menu closed, dropping them back at the top of the
+	 * note. Only `work-week`/`work-week-next` content depends on what the
+	 * Task Menu changed, so only that is rebuilt; everything else in the
+	 * view, scroll position included, is left untouched.
+	 *
+	 * Boards in a note other than the configured dashboard note cannot
+	 * appear here at all — `fenceIsOnRoleNote` refuses to render one, so
+	 * it never registers.
 	 */
-	async refreshWorkListViews() {
-		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
-			const file = leaf.view && leaf.view.file;
-			return file && file.path === WORK_LIST_PATH;
-		});
-		for (const leaf of leaves) {
-			const state = leaf.getViewState();
-			await leaf.setViewState({ type: 'empty' });
-			await leaf.setViewState(state);
-		}
+	refreshWorkListViews() {
+		for (const widget of this.weekWidgets) widget.rerender();
 	}
 
 	/**
