@@ -628,6 +628,31 @@ function blankWeekSkeleton(monday, note) {
 	return { monday: formatIsoDate(monday), note: note || '', days };
 }
 
+/**
+ * Session C, Phase 8: copies `items` for storage inside a template,
+ * stripping `id` and `done` — both are regenerated at apply time
+ * (Phase 10), and keeping templates small is the only mitigation the
+ * plan's measured-analysis section called for: `data.json` is rewritten
+ * whole on every debounced save, and `id`/`done` are the two fields a
+ * saved week carries that a template has no use for.
+ */
+function stripItemsForTemplate(items) {
+	return (items || []).map((item) => {
+		const copy = { text: item.text, type: item.type, indent: item.indent, tagId: item.tagId };
+		if (item.description) copy.description = item.description;
+		return copy;
+	});
+}
+
+/** Builds the `days` object of a new template from a live week: same `dayOrder()` keys, items passed through `stripItemsForTemplate`. */
+function buildTemplateDaysFromWeek(week) {
+	const days = {};
+	for (const dayKey of dayOrder()) {
+		days[dayKey] = stripItemsForTemplate((week.days || {})[dayKey] || []);
+	}
+	return days;
+}
+
 // Bumped to 3 by the settings tab: adds the `settings` object below. A v2
 // (or v1) file's `Object.assign(buildDefaultData(), loaded)` merge in
 // `onload` already fills the missing `settings` key from the default, so
@@ -652,7 +677,14 @@ function blankWeekSkeleton(monday, note) {
 // `undefined` on an old item; an absent `defaultTaskType` falls back to
 // the default-settings re-merge), so this bump is a version marker, not
 // a functional requirement.
-const SCHEMA_VERSION = 6;
+//
+// Bumped to 7 (Session C, Phase 8) for the new top-level `templates`
+// array and `settings.defaultTemplateId`. Both self-migrate the same
+// way: `onload`'s `Object.assign(buildDefaultData(), loaded)` backfills
+// an entirely-absent `templates` key, and the existing settings re-merge
+// backfills `defaultTemplateId` into a settings object that already
+// exists on disk — no new migration function needed for either.
+const SCHEMA_VERSION = 7;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -669,6 +701,12 @@ function buildDefaultData() {
 		completions: [],
 		retiredTags: [],
 		heatmap: { enabledTagIds: null, colorScheme: 'lime' },
+		// Session C, Phase 8: a saveable library of reusable weeks (see
+		// `WorkDashboardPlugin#saveWeekAsTemplate`). Each entry's own
+		// `days` items carry no `id`/`done` — see
+		// `stripItemsForTemplate` — so this array stays small
+		// regardless of how many templates accumulate.
+		templates: [],
 		// Phase 2: replaces the three compile-time constants above. Empty
 		// strings/null are deliberate — an unset path must read as "not
 		// configured", never silently fall back to the 0.2.0 vault-specific
@@ -695,6 +733,12 @@ function buildDefaultData() {
 			// Phase 4: which type Add Task preselects. Defaults to Main
 			// task (bullet), matching the owner's stated default.
 			defaultTaskType: 'main',
+			// Session C, Phase 8: which template Roll Week's new Next
+			// Week uses instead of `blankWeekSkeleton` (wired in
+			// Phase 10) and which Choose Template preselects. `null`
+			// until Phase 10's Choose Template writes it — no template
+			// is the default on a fresh install or an upgraded one.
+			defaultTemplateId: null,
 		},
 		// `idsDeduped` is deliberately absent here. It guards the one-time
 		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
@@ -1750,6 +1794,63 @@ class AddTaskModal extends Modal {
 	}
 }
 
+/**
+ * Session C, Phase 8: opened from a week section's "Save as Template"
+ * button (see `TaskMenuModal#renderWeekSection`). Name-only — refuses an
+ * empty name and refuses a case-insensitive duplicate against
+ * `data.templates`, mirroring `findTagByName`'s own case-insensitive
+ * convention for "does this name already exist" rather than inventing a
+ * second rule.
+ */
+class SaveTemplateModal extends Modal {
+	constructor(app, plugin, week, onSaved) {
+		super(app);
+		this.plugin = plugin;
+		this.week = week;
+		this.onSaved = onSaved;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Save as Template');
+		const { contentEl } = this;
+
+		const nameRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		nameRow.createEl('label', { text: 'Name' });
+		const nameInput = nameRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		nameInput.focus();
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
+		cancelBtn.addEventListener('click', () => this.close());
+		const saveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Save' });
+		const submit = () => {
+			const name = nameInput.value.trim();
+			if (!name) {
+				new Notice('[work-dashboard] template name cannot be empty');
+				return;
+			}
+			const lower = name.toLowerCase();
+			const duplicate = (this.plugin.data.templates || []).some((t) => t.name.toLowerCase() === lower);
+			if (duplicate) {
+				new Notice(`[work-dashboard] a template named "${name}" already exists`);
+				return;
+			}
+			const template = this.plugin.saveWeekAsTemplate(name, this.week);
+			new Notice(`[work-dashboard] saved template "${name}"`);
+			if (this.onSaved) this.onSaved(template);
+			this.close();
+		};
+		saveBtn.addEventListener('click', submit);
+		nameInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') submit();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class TaskMenuModal extends Modal {
 	constructor(app, plugin) {
 		super(app);
@@ -1955,7 +2056,21 @@ class TaskMenuModal extends Modal {
 	renderWeekSection(parentEl, weekKey) {
 		const week = this.plugin.data[weekKey];
 		const section = parentEl.createDiv({ cls: 'work-tm-week-section' });
-		section.createEl('h3', { text: weekKey === 'thisWeek' ? 'This Week' : 'Next Week' });
+
+		// Session C, Phase 8: a right-aligned [Save as Template]
+		// [Template Menu] pair on *each* week section header — settled
+		// placement, see the plan's "Resolved open items". Each Save as
+		// Template saves the week it sits on, so there is never an
+		// ambiguous "which week am I saving" question.
+		const header = section.createDiv({ cls: 'work-tm-week-header' });
+		header.createEl('h3', { text: weekKey === 'thisWeek' ? 'This Week' : 'Next Week' });
+		const headerActions = header.createDiv({ cls: 'work-tm-week-actions' });
+		const saveTplBtn = headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Save as Template' });
+		saveTplBtn.addEventListener('click', () => {
+			new SaveTemplateModal(this.app, this.plugin, week).open();
+		});
+		// Wired in Phase 9, once `TemplateMenuModal` exists.
+		headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Template Menu' });
 
 		const noteRow = section.createDiv({ cls: 'work-tm-field-row' });
 		noteRow.createEl('label', { text: 'Week note' });
@@ -5133,6 +5248,36 @@ module.exports = class WorkDashboard extends Plugin {
 				}
 			}
 		}
+		this.scheduleSave();
+	}
+
+	/**
+	 * Session C, Phase 8: snapshots `week` onto a new entry in
+	 * `data.templates`. `createdAt` is an epoch-ms timestamp, matching
+	 * the convention `recordCompletion`'s own `ts` already uses for
+	 * every other logged-event timestamp in this file, not a
+	 * date-only string — Phase 9's "date created" sort needs same-day
+	 * entries to still order deterministically. `lastChosenAt` starts
+	 * `null`; Phase 10's Choose Template is the only thing that ever
+	 * writes it.
+	 */
+	saveWeekAsTemplate(name, week) {
+		const template = {
+			id: nextId('tpl'),
+			name,
+			createdAt: Date.now(),
+			lastChosenAt: null,
+			note: week.note || '',
+			days: buildTemplateDaysFromWeek(week),
+		};
+		this.data.templates.push(template);
+		this.scheduleSave();
+		return template;
+	}
+
+	/** Removes a template outright. No retroactive handling of `settings.defaultTemplateId` here — nothing writes that key until Phase 10, so it cannot yet point at a deleted template. */
+	deleteTemplate(templateId) {
+		this.data.templates = (this.data.templates || []).filter((t) => t.id !== templateId);
 		this.scheduleSave();
 	}
 

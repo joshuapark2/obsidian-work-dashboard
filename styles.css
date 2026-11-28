@@ -311,6 +311,25 @@
 	border-bottom: 1px solid var(--background-modifier-border);
 }
 
+/* Session C, Phase 8: the week section's own header row -- its `h3` plus
+   the right-aligned [Save as Template] [Template Menu] pair. */
+.work-tm-week-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6em;
+}
+
+.work-tm-week-header h3 {
+	margin: 0;
+}
+
+.work-tm-week-actions {
+	display: flex;
+	gap: 0.5em;
+	flex-shrink: 0;
+}
+
 .work-tm-days {
 	display: grid;
 	grid-template-columns: repeat(3, 1fr);
