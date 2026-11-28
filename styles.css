@@ -270,6 +270,20 @@
 	color: var(--text-normal);
 }
 
+/* Phase 6: Add Task's own Description field grows with its content like
+   the Task Menu row's; its label sits at the top rather than vertically
+   centered against a field that can grow past one line. */
+.work-tm-field-row-description {
+	align-items: flex-start;
+}
+
+.work-tm-field-row-description textarea.work-tm-text-input {
+	resize: none;
+	overflow: hidden;
+	font-family: inherit;
+	line-height: 1.3;
+}
+
 .work-tm-modal-actions {
 	display: flex;
 	justify-content: flex-end;
@@ -317,10 +331,17 @@
 	min-height: 1.5em;
 }
 
+/*
+ * Phase 6: `.work-tm-row` (the `<li>`) is a block container for two
+ * stacked parts -- `.work-tm-row-main` (the original flex line: drag
+ * handle, title, tag, description toggle, delete) and the optional
+ * `.work-tm-row-description` line below it. The drop-indicator borders
+ * stay on the `<li>` itself so they still bracket the whole row,
+ * description included, exactly as they bracketed the single flex line
+ * before this split.
+ */
 .work-tm-row {
-	display: flex;
-	align-items: center;
-	gap: 0.3em;
+	display: block;
 	margin: 0.2em 0;
 	border-top: 2px solid transparent;
 	border-bottom: 2px solid transparent;
@@ -336,6 +357,12 @@
 
 .work-tm-row.work-tm-drop-after {
 	border-bottom-color: var(--interactive-accent);
+}
+
+.work-tm-row-main {
+	display: flex;
+	align-items: center;
+	gap: 0.3em;
 }
 
 .work-tm-drag-handle {
@@ -367,9 +394,39 @@ textarea.work-tm-row-text {
 	font-size: var(--font-ui-smaller);
 }
 
+.work-tm-desc-toggle-btn {
+	flex-shrink: 0;
+	padding: 0.1em 0.45em;
+	color: var(--text-faint);
+}
+
+.work-tm-desc-toggle-btn.is-active {
+	color: var(--interactive-accent);
+}
+
 .work-tm-delete-btn {
 	flex-shrink: 0;
 	padding: 0.1em 0.45em;
+	color: var(--text-muted);
+}
+
+/* Phase 6: the description line below `.work-tm-row-main`, indented to
+   roughly align under the title rather than the drag handle. Shown/hidden
+   by `descToggleBtn`'s inline `style.display` in JS, not by a CSS class --
+   the per-row open/closed state lives in a closure variable, matching how
+   this file's other per-row toggles (e.g. the drag drop-indicator) already
+   work. */
+.work-tm-row-description {
+	margin: 0.25em 0 0.1em 1.6em;
+}
+
+.work-tm-description-input {
+	width: 100%;
+	resize: none;
+	overflow: hidden;
+	font-family: inherit;
+	line-height: 1.3;
+	font-size: var(--font-ui-smaller);
 	color: var(--text-muted);
 }
 

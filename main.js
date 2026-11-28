@@ -454,6 +454,19 @@ function serializeDayBlock(dayKey, items, tags) {
 		// already uses for the day marker's `<mark>` above.
 		const encodedText = (item.text || '').replace(/\n/g, '<br>');
 		lines.push(`${tabs}${prefix}${encodedText}${tagSuffix}`);
+		// Phase 6: an optional description rides along as one or more
+		// `\t+> ` continuation lines right after the item's own line.
+		// `ITEM_RE` requires `- ` after the tabs and `CHECKBOX_RE`
+		// requires `- [x]`, so a `> `-prefixed line matches neither -- it
+		// cannot be mistaken for a task or counted in the archive
+		// navigator's done/total. A multi-line description (the field is
+		// a textarea) becomes one continuation line per line, same tabs
+		// as the item.
+		if (item.description) {
+			for (const descLine of item.description.split('\n')) {
+				lines.push(`${tabs}> ${descLine}`);
+			}
+		}
 	}
 	return lines.join('\n');
 }
@@ -474,6 +487,10 @@ function serializeWeek(week, tags) {
 const HEADER_RE = /^- (\d{2})\.(\d{2}) - (\d{2})\.(\d{2}) \(Week (\d+)\/(\d+)\)(?: - (.+))?$/;
 const DAY_MARKER_RE = /^\t- <mark style="background: (#[0-9A-Fa-f]{6});">(\w+)<\/mark>$/;
 const ITEM_RE = /^(\t+)- (?:\[([ xXoO])\] (.*)|(.*))$/;
+// Phase 6: a description continuation line, same tabs as the item it
+// belongs to, prefixed `> ` instead of `- `. Never confused with `ITEM_RE`
+// or `CHECKBOX_RE`, which both require a leading `- `.
+const DESCRIPTION_RE = /^(\t+)> (.*)$/;
 
 let idCounter = 0;
 function nextId(prefix) {
@@ -518,6 +535,24 @@ function importWeekBlock(lines, tags, anchorDate) {
 
 		if (currentDayKey === null) {
 			throw new Error(`importWeekBlock: item line found before any day marker: "${line}"`);
+		}
+
+		// Phase 6: a description continuation line attaches to whatever
+		// item was most recently pushed onto the current day -- the same
+		// "most recent" relationship the serializer wrote it under.
+		// Checked before `ITEM_RE` since a `> `-prefixed line never
+		// matches that pattern anyway, but checking it first keeps the
+		// two line kinds visually separate in this loop.
+		const descMatch = line.match(DESCRIPTION_RE);
+		if (descMatch) {
+			const dayItems = days[currentDayKey];
+			const lastItem = dayItems.length ? dayItems[dayItems.length - 1] : null;
+			if (!lastItem) {
+				throw new Error(`importWeekBlock: description line found with no preceding item on line ${i}: "${line}"`);
+			}
+			const descLine = descMatch[2];
+			lastItem.description = lastItem.description ? `${lastItem.description}\n${descLine}` : descLine;
+			continue;
 		}
 
 		const itemMatch = line.match(ITEM_RE);
@@ -610,7 +645,14 @@ function blankWeekSkeleton(monday, note) {
 // Bumped to 5 when `taskMenuWidth`/`taskMenuHeight` were added, for the
 // same reason and through the same existing re-merge — no new migration
 // function needed here either.
-const SCHEMA_VERSION = 5;
+//
+// Bumped to 6 for Phase 6's optional per-item `description` field and
+// Phase 4's `settings.defaultTaskType` — both self-migrate through the
+// same `Object.assign` merges (an absent `description` key is simply
+// `undefined` on an old item; an absent `defaultTaskType` falls back to
+// the default-settings re-merge), so this bump is a version marker, not
+// a functional requirement.
+const SCHEMA_VERSION = 6;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -1568,6 +1610,19 @@ class AddTaskModal extends Modal {
 			refreshTagSelect();
 		});
 
+		// Phase 6: optional, free-text, carried into the archive as `> `
+		// continuation lines under the task's own line (see
+		// `serializeDayBlock`). A plain `<textarea>`, not this modal's
+		// shared single-line `.work-tm-text-input` — a description is
+		// expected to run longer than a title.
+		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
+		descRow.createEl('label', { text: 'Description' });
+		const descInput = descRow.createEl('textarea', {
+			cls: 'work-tm-text-input work-tm-description-input',
+			attr: { placeholder: 'Optional', rows: '1' },
+		});
+		descInput.addEventListener('input', () => autoGrowTextarea(descInput));
+
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
@@ -1578,7 +1633,13 @@ class AddTaskModal extends Modal {
 				new Notice('[work-dashboard] task title cannot be empty');
 				return;
 			}
-			this.onSubmit({ text, type: typeSelect.value, tagId: this.selectedTagId });
+			const description = descInput.value.trim();
+			this.onSubmit({
+				text,
+				type: typeSelect.value,
+				tagId: this.selectedTagId,
+				description: description || undefined,
+			});
 			this.close();
 		};
 		addBtn.addEventListener('click', submit);
@@ -1816,7 +1877,7 @@ class TaskMenuModal extends Modal {
 		this.renderDayList(list, week.days[dayKey]);
 
 		addBtn.addEventListener('click', () => {
-			new AddTaskModal(this.app, this.plugin, ({ text, type, tagId }) => {
+			new AddTaskModal(this.app, this.plugin, ({ text, type, tagId, description }) => {
 				const items = week.days[dayKey];
 				let indent = 0;
 				if (type === 'sub') {
@@ -1831,6 +1892,7 @@ class TaskMenuModal extends Modal {
 				}
 				const item = { id: nextId('i'), text, type, indent, tagId: tagId || null };
 				if (type === 'sub') item.done = false;
+				if (description) item.description = description;
 				items.push(item);
 				// A brand-new item is never done yet, so this is a no-op today;
 				// it exists so the tag-sync rule stays wired at every place an
@@ -1914,11 +1976,22 @@ class TaskMenuModal extends Modal {
 		li.style.paddingLeft = `${item.indent * 1.2}em`;
 		li.dataset.itemId = item.id;
 
+		// Phase 6: the row now has two stacked parts -- `rowMain` (drag
+		// handle, title, tag, delete, description toggle, all in a flex
+		// line) and an optional `descRow` below it. Splitting them keeps
+		// `attachDrag`'s drag-image and drop-indicator math working
+		// against `li` exactly as before (it already measured the whole
+		// row, not just the flex line), while giving the description
+		// textarea its own full-width line underneath.
+		const rowMain = document.createElement('div');
+		rowMain.className = 'work-tm-row-main';
+		li.appendChild(rowMain);
+
 		const handleEl = document.createElement('span');
 		handleEl.className = 'work-tm-drag-handle';
 		handleEl.textContent = '⠿';
 		handleEl.draggable = true;
-		li.appendChild(handleEl);
+		rowMain.appendChild(handleEl);
 
 		// Phase 4: an auto-growing `<textarea>`, not `<input type="text">`
 		// -- an `input` cannot hold a newline at all, and a task's own
@@ -1973,7 +2046,7 @@ class TaskMenuModal extends Modal {
 				});
 			}
 		});
-		li.appendChild(textInput);
+		rowMain.appendChild(textInput);
 
 		const tagSelect = document.createElement('select');
 		tagSelect.className = 'work-tm-select work-tm-tag-select';
@@ -2001,7 +2074,17 @@ class TaskMenuModal extends Modal {
 			this.plugin.syncCompletionTag(item, item.tagId);
 			this.plugin.scheduleSave();
 		});
-		li.appendChild(tagSelect);
+		rowMain.appendChild(tagSelect);
+
+		// Phase 6: toggles the description row below. Highlighted
+		// (`is-active`) whenever the item already carries a description,
+		// so a row with hidden content stays discoverable without the
+		// description row actually being expanded by default.
+		const descToggleBtn = document.createElement('button');
+		descToggleBtn.className = 'work-btn work-btn-ghost work-tm-desc-toggle-btn';
+		descToggleBtn.textContent = '✎';
+		descToggleBtn.setAttribute('title', 'Description');
+		rowMain.appendChild(descToggleBtn);
 
 		const deleteBtn = document.createElement('button');
 		deleteBtn.className = 'work-btn work-btn-ghost work-tm-delete-btn';
@@ -2033,7 +2116,51 @@ class TaskMenuModal extends Modal {
 			});
 			this.renderDayList(listEl, items);
 		});
-		li.appendChild(deleteBtn);
+		rowMain.appendChild(deleteBtn);
+
+		// Phase 6: the description row itself -- a free-text textarea
+		// carried into the archive as `> ` continuation lines (see
+		// `serializeDayBlock`), shown/hidden by `descToggleBtn` above.
+		// Starts open only when the item already has a description, so a
+		// freshly-added task's row stays single-line by default.
+		const descRow = document.createElement('div');
+		descRow.className = 'work-tm-row-description';
+		const descTextarea = document.createElement('textarea');
+		descTextarea.rows = 1;
+		descTextarea.className = 'work-tm-text-input work-tm-description-input';
+		descTextarea.placeholder = 'Description (optional)';
+		descTextarea.value = item.description || '';
+		descTextarea.addEventListener('input', () => {
+			item.description = descTextarea.value || undefined;
+			this.plugin.scheduleSave();
+			descToggleBtn.classList.toggle('is-active', !!item.description);
+			autoGrowTextarea(descTextarea);
+		});
+		descRow.appendChild(descTextarea);
+		li.appendChild(descRow);
+
+		// Initial sizing for an already-open description (loaded with
+		// existing multi-line text) happens in `renderDayList`'s
+		// post-append pass, not here -- `descTextarea` is still a
+		// detached fragment at this point and `scrollHeight` would read 0.
+		let descOpen = !!item.description;
+		const applyDescOpenState = () => {
+			descRow.style.display = descOpen ? 'block' : 'none';
+		};
+		applyDescOpenState();
+		descToggleBtn.classList.toggle('is-active', !!item.description);
+		descToggleBtn.addEventListener('click', () => {
+			descOpen = !descOpen;
+			applyDescOpenState();
+			// Safe to measure here (unlike at initial build time): this
+			// row's `<li>` has been part of the live document since
+			// `renderDayList` appended it, so `scrollHeight` already
+			// reflects the textarea's real content height.
+			if (descOpen) {
+				autoGrowTextarea(descTextarea);
+				descTextarea.focus();
+			}
+		});
 
 		this.attachDrag(li, handleEl, items, item);
 		return li;
