@@ -2069,8 +2069,10 @@ class TaskMenuModal extends Modal {
 		saveTplBtn.addEventListener('click', () => {
 			new SaveTemplateModal(this.app, this.plugin, week).open();
 		});
-		// Wired in Phase 9, once `TemplateMenuModal` exists.
-		headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Template Menu' });
+		const tplMenuBtn = headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Template Menu' });
+		tplMenuBtn.addEventListener('click', () => {
+			new TemplateMenuModal(this.app, this.plugin).open();
+		});
 
 		const noteRow = section.createDiv({ cls: 'work-tm-field-row' });
 		noteRow.createEl('label', { text: 'Week note' });
@@ -2534,6 +2536,246 @@ class TaskMenuModal extends Modal {
 		this.contentEl.querySelectorAll('.work-tm-drop-before, .work-tm-drop-after').forEach((el) => {
 			el.classList.remove('work-tm-drop-before', 'work-tm-drop-after');
 		});
+	}
+}
+
+/** "MM.DD.YY" for an epoch-ms timestamp, local time — reuses `formatMonthDayLocal`'s own month/day convention rather than inventing a second date format for the template list. */
+function formatTemplateDate(ts) {
+	const d = new Date(ts);
+	return `${formatMonthDayLocal(d)}.${String(d.getFullYear()).slice(-2)}`;
+}
+
+/**
+ * Session C, Phase 9: opened from a week section's "Template Menu"
+ * button (see `TaskMenuModal#renderWeekSection`), stacked on top of the
+ * Task Menu rather than replacing its content — the plan's "Two modals,
+ * not one re-skinned modal" decision. Left column: search, a sort
+ * selector, and the filtered/sorted list with a destructive-guarded
+ * delete per row. Right column: a full read-only preview of whichever
+ * template is selected. A keystroke in the search box or a change to the
+ * sort selector only rebuilds the left list (`renderList`) — the right
+ * column (`renderPreview`) is untouched until the selection itself
+ * changes, matching the plan's "never the preview" rule.
+ */
+class TemplateMenuModal extends Modal {
+	constructor(app, plugin) {
+		super(app);
+		this.plugin = plugin;
+		this.searchTerm = '';
+		this.sortMode = 'alpha';
+		this.selectedId = null;
+	}
+
+	onOpen() {
+		this.titleEl.setText('Template Menu');
+		this.modalEl.addClass('work-tplm-modal');
+		this.render();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+
+	render() {
+		const { contentEl } = this;
+		contentEl.empty();
+
+		const layout = contentEl.createDiv({ cls: 'work-tplm-layout' });
+		const left = layout.createDiv({ cls: 'work-tplm-left' });
+		const right = layout.createDiv({ cls: 'work-tplm-right' });
+		this.previewEl = right;
+
+		const searchInput = left.createEl('input', {
+			type: 'text',
+			cls: 'work-tm-text-input work-tplm-search',
+			attr: { placeholder: 'Search templates…' },
+		});
+		searchInput.value = this.searchTerm;
+
+		const sortRow = left.createDiv({ cls: 'work-tm-field-row' });
+		sortRow.createEl('label', { text: 'Sort' });
+		const sortSelect = sortRow.createEl('select', { cls: 'work-tm-select' });
+		sortSelect.createEl('option', { value: 'alpha', text: 'Alphabetical' });
+		sortSelect.createEl('option', { value: 'created', text: 'Date created' });
+		sortSelect.createEl('option', { value: 'chosen', text: 'Recently chosen' });
+		sortSelect.value = this.sortMode;
+
+		const listEl = left.createDiv({ cls: 'work-tplm-list' });
+
+		// Search and sort only ever touch `listEl` -- `this.previewEl`
+		// is rebuilt only from inside `renderList`'s own selection logic
+		// (unchanged selection -> no preview rebuild at all), never
+		// directly from these two listeners.
+		searchInput.addEventListener('input', () => {
+			this.searchTerm = searchInput.value;
+			this.renderList(listEl);
+		});
+		sortSelect.addEventListener('change', () => {
+			this.sortMode = sortSelect.value;
+			this.renderList(listEl);
+		});
+
+		this.renderList(listEl);
+	}
+
+	/** In-memory filter (case-insensitive substring on `name`) + sort against `data.templates`. Never mutates `data.templates` itself. */
+	getFilteredSortedTemplates() {
+		const term = this.searchTerm.trim().toLowerCase();
+		const templates = (this.plugin.data.templates || []).filter(
+			(t) => !term || t.name.toLowerCase().includes(term)
+		);
+		if (this.sortMode === 'created') {
+			templates.sort((a, b) => b.createdAt - a.createdAt);
+		} else if (this.sortMode === 'chosen') {
+			// `lastChosenAt` is `null` for every template until Phase
+			// 10's Choose Template writes it -- sorted last (by name,
+			// as a stable tiebreak) rather than hidden or treated as
+			// "most recent," per the plan's Phase 9 note.
+			templates.sort((a, b) => {
+				if (a.lastChosenAt == null && b.lastChosenAt == null) return a.name.localeCompare(b.name);
+				if (a.lastChosenAt == null) return 1;
+				if (b.lastChosenAt == null) return -1;
+				return b.lastChosenAt - a.lastChosenAt;
+			});
+		} else {
+			templates.sort((a, b) => a.name.localeCompare(b.name));
+		}
+		return templates;
+	}
+
+	/** Rebuilds only the left list: search box and sort selector call this directly, and it is also the thing a row click or a delete confirms into. Calls `renderPreview` at the end so a selection change (but never a bare re-sort/re-filter of the same selection) also repaints the right column. */
+	renderList(listEl) {
+		listEl.empty();
+		const templates = this.getFilteredSortedTemplates();
+
+		if (!templates.length) {
+			listEl.createEl('p', { cls: 'work-tm-tag-manager-empty', text: 'No templates match.' });
+			if (!(this.plugin.data.templates || []).some((t) => t.id === this.selectedId)) {
+				this.selectedId = null;
+			}
+			this.renderPreview();
+			return;
+		}
+
+		// Keeps the current selection if it is still present in this
+		// filtered/sorted list; otherwise falls back to the first row,
+		// so the right column is never left pointing at a row that is
+		// no longer visible.
+		if (!templates.some((t) => t.id === this.selectedId)) {
+			this.selectedId = templates[0].id;
+		}
+
+		for (const template of templates) {
+			const row = listEl.createDiv({ cls: 'work-tplm-row' });
+			row.toggleClass('is-selected', template.id === this.selectedId);
+			const main = row.createDiv({ cls: 'work-tplm-row-main' });
+			main.createDiv({ cls: 'work-tplm-row-name', text: template.name });
+			main.createDiv({ cls: 'work-tplm-row-date', text: formatTemplateDate(template.createdAt) });
+			main.addEventListener('click', () => {
+				if (template.id === this.selectedId) return;
+				this.selectedId = template.id;
+				listEl.querySelectorAll('.work-tplm-row').forEach((el) => el.removeClass('is-selected'));
+				row.addClass('is-selected');
+				this.renderPreview();
+			});
+
+			const deleteBtn = row.createEl('button', {
+				cls: 'work-btn work-btn-ghost work-tm-delete-btn',
+				text: '✕',
+				attr: { title: `Delete template "${template.name}"` },
+			});
+			deleteBtn.addEventListener('click', (e) => {
+				e.stopPropagation(); // otherwise bubbles to `main`'s click-to-select handler above
+				new ConfirmModal(this.app, {
+					title: 'Delete template',
+					body: `Delete template "${template.name}"? This cannot be undone.`,
+					confirmText: 'Delete',
+					destructive: true,
+					onConfirm: () => {
+						this.plugin.deleteTemplate(template.id);
+						this.renderList(listEl);
+					},
+				}).open();
+			});
+		}
+
+		this.renderPreview();
+	}
+
+	/** Rebuilds the right column from `this.selectedId` only -- never called by a bare keystroke or sort change against an unchanged selection (see `renderList`). */
+	renderPreview() {
+		const template = (this.plugin.data.templates || []).find((t) => t.id === this.selectedId);
+		this.renderTemplatePreview(this.previewEl, template);
+	}
+
+	/**
+	 * A read-only week preview: deliberately not a call into
+	 * `renderDayItems` -- that function wires checkbox listeners straight
+	 * into `plugin.recordCompletion`/`removeCompletion`, which would let
+	 * clicking a preview checkbox write a real heatmap event for a
+	 * template item that was never actually completed. Template items
+	 * also carry no `done` at all (see `stripItemsForTemplate`), so
+	 * there is nothing for a checkbox to reflect here beyond "this is a
+	 * subtask."
+	 */
+	renderTemplatePreview(container, template) {
+		container.empty();
+		if (!template) {
+			container.createEl('p', { cls: 'work-tm-tag-manager-empty', text: 'No template selected.' });
+			return;
+		}
+
+		const header = container.createDiv({ cls: 'work-tplm-preview-header' });
+		header.createEl('h3', { text: template.name });
+		if (template.note) {
+			header.createEl('p', { cls: 'work-tplm-preview-note', text: template.note });
+		}
+
+		const daysWrap = container.createDiv({ cls: 'work-tplm-preview-days' });
+		for (const dayKey of dayOrder()) {
+			const info = DAY_INFO[dayKey];
+			const dayEl = daysWrap.createDiv({ cls: 'work-tplm-preview-day' });
+			dayEl.style.borderTopColor = info.color;
+			dayEl.createDiv({ cls: 'work-tplm-preview-day-header', text: info.name });
+			const list = dayEl.createEl('ul', { cls: 'work-item-list work-tplm-preview-list' });
+			this.renderPreviewItems(list, (template.days || {})[dayKey] || []);
+		}
+	}
+
+	/** Read-only nested list for one day of a template preview. Mirrors `renderDayItems`' own indent-to-nesting stack, but with no checkbox listeners and plain text instead of `MarkdownRenderer` -- see the class-level doc comment on why. */
+	renderPreviewItems(rootUl, items) {
+		const ulStack = [rootUl];
+		const liAtLevel = [];
+
+		for (const item of items || []) {
+			const level = Math.max(0, item.indent || 0);
+			while (ulStack.length > level + 1) ulStack.pop();
+			while (ulStack.length < level + 1) {
+				const parentLi = liAtLevel[ulStack.length - 1];
+				if (!parentLi) break;
+				ulStack.push(parentLi.createEl('ul', { cls: 'work-item-list' }));
+			}
+
+			const ul = ulStack[ulStack.length - 1];
+			const li = ul.createEl('li', { cls: `work-item-row work-item-${item.type}` });
+			liAtLevel[ulStack.length - 1] = li;
+			liAtLevel.length = ulStack.length;
+
+			const row = li.createDiv({ cls: 'work-item-row-inner' });
+			if (item.type === 'sub') {
+				const checkbox = row.createEl('input', { cls: 'work-item-checkbox' });
+				checkbox.type = 'checkbox';
+				checkbox.disabled = true;
+			}
+			row.createSpan({ cls: 'work-item-text', text: item.text || '' });
+
+			const tagName = tagNameFor(item.tagId, this.plugin.data.tags);
+			if (tagName) {
+				const tag = (this.plugin.data.tags || []).find((t) => t.id === item.tagId);
+				const chip = row.createSpan({ cls: 'work-item-tag-chip', text: tagName });
+				if (tag && tag.color) chip.style.backgroundColor = tag.color;
+			}
+		}
 	}
 }
 

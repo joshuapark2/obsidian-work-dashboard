@@ -1461,3 +1461,127 @@ textarea.work-tm-row-text {
 	font-size: var(--font-ui-smaller);
 	margin: 0 0 0.8em;
 }
+
+/* Session C, Phase 9: TemplateMenuModal, stacked on top of the Task Menu. */
+
+.work-tplm-modal {
+	width: 90vw;
+	max-width: 1100px;
+	min-width: 480px;
+	min-height: 420px;
+}
+
+.work-tplm-layout {
+	display: grid;
+	grid-template-columns: 280px 1fr;
+	gap: 1em;
+}
+
+.work-tplm-left {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6em;
+	min-width: 0;
+}
+
+.work-tplm-search {
+	width: 100%;
+}
+
+.work-tplm-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.3em;
+	max-height: 55vh;
+	overflow-y: auto;
+}
+
+.work-tplm-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.4em;
+	padding: 0.35em 0.5em;
+	border-radius: var(--radius-s, 4px);
+	cursor: pointer;
+	background: var(--background-secondary);
+}
+
+.work-tplm-row.is-selected {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.work-tplm-row-main {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	gap: 0.1em;
+}
+
+.work-tplm-row-name {
+	font-size: var(--font-ui-small);
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.work-tplm-row-date {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.work-tplm-right {
+	min-width: 0;
+	max-height: 65vh;
+	overflow-y: auto;
+	border-left: 1px solid var(--background-modifier-border);
+	padding-left: 1em;
+}
+
+.work-tplm-preview-header h3 {
+	margin: 0 0 0.2em;
+}
+
+.work-tplm-preview-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	margin: 0 0 0.8em;
+}
+
+.work-tplm-preview-days {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+	gap: 0.6em;
+}
+
+.work-tplm-preview-day {
+	background: var(--background-secondary);
+	border-top: 3px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	padding: 0.5em 0.6em;
+	min-width: 0;
+}
+
+.work-tplm-preview-day-header {
+	font-weight: 600;
+	margin-bottom: 0.4em;
+}
+
+/* Read-only: a template item has no `done` at all (see
+   `stripItemsForTemplate`), so a subtask's checkbox in this preview is
+   always disabled rather than ever reading as checked or unchecked. */
+.work-tplm-preview-list .work-item-checkbox {
+	cursor: not-allowed;
+}
+
+/* `.work-item-text` is shared with the live board for visual consistency,
+   but this copy carries no click listener (see `renderPreviewItems`) --
+   overridden back to the default cursor so the preview doesn't borrow
+   the board's "click to open details" affordance for a target that does
+   nothing. */
+.work-tplm-preview-list .work-item-text {
+	cursor: default;
+}
