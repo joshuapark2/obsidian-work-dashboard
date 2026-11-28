@@ -1818,8 +1818,20 @@ class TaskMenuModal extends Modal {
 			const start = items.indexOf(item);
 			if (start === -1) return;
 			const end = chunkRange(items, start);
-			items.splice(start, end - start);
+			const chunk = items.splice(start, end - start);
+			// A deleted task should not keep lighting a heatmap day it no
+			// longer exists to justify. `removeCompletion` runs for every
+			// item in the chunk (it no-ops when an item was never checked),
+			// and the heatmap is notified once — `notifyCompletionChange`
+			// coalesces onto a single animation frame regardless, so one
+			// call after the loop matches that existing batching idiom.
+			let removedTs = null;
+			for (const sub of chunk) {
+				const ts = this.plugin.removeCompletion(sub);
+				if (ts != null) removedTs = ts;
+			}
 			this.plugin.scheduleSave();
+			if (removedTs != null) this.plugin.notifyCompletionChange(removedTs);
 			this.renderDayList(listEl, items);
 		});
 		li.appendChild(deleteBtn);
