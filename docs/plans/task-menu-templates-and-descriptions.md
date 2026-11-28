@@ -302,8 +302,8 @@ Three to four phases per session. Each session starts by reading the plan file a
 
 Phase 11's docs are done and the version is bumped — `manifest.json` and `versions.json` both read `0.4.0`, with README sections for descriptions, Task Details, the keyboard behavior, tag identity, and the template library, plus a `0.4.0` CHANGELOG entry. **Three things the phase names are deliberately still open, because each needs an explicit go-ahead the plan requires and none is reversible by itself:**
 
-1. **`git push`.** The protocol forbids a push unless asked. The branch is ahead of `origin/main` by every commit in this plan.
-2. **Tag and GitHub release `0.4.0`.** Phase 11 says "tag and release with an explicit go-ahead."
+1. ~~**`git push`.**~~ Done Nov 28, 2026 on explicit go-ahead: `main` pushed to `origin/main` through `317950c`. No tag was pushed.
+2. **Tag and GitHub release `0.4.0`.** Phase 11 says "tag and release with an explicit go-ahead." Owner decision Nov 28, 2026: **held** until Phase 10's live behavior is owner-tested in `JP-Plugin-Dev-Vault`. Until then `0.3.1` remains the latest release, which is what both real vaults' BRAT will keep seeing.
 3. **Applying the build to `JP-Work-Vault` and `JP-Art-Vault`.** Per the BRAT design decision, both real vaults are `"version": "latest"`, so they must receive `0.4.0` through a normal BRAT update *after* the release exists — not by hand-copying a build that an update check could then overwrite.
 
 A fourth, separate item: `JP-Work-Vault`'s `data.json` gains `templates`, the two new settings keys, and per-item `description` the first time `0.4.0` runs there. The plan's Shape of the change puts that on its own commit in the vault repo (`chore(data): snapshot work dashboard data`), never inside a phase commit here.
