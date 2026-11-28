@@ -417,16 +417,26 @@ textarea.work-tm-row-text {
    this file's other per-row toggles (e.g. the drag drop-indicator) already
    work. */
 .work-tm-row-description {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.3em;
 	margin: 0.25em 0 0.1em 1.6em;
 }
 
 .work-tm-description-input {
-	width: 100%;
+	flex: 1;
+	min-width: 0;
 	resize: none;
 	overflow: hidden;
 	font-family: inherit;
 	line-height: 1.3;
 	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.work-tm-desc-delete-btn {
+	flex-shrink: 0;
+	padding: 0.1em 0.45em;
 	color: var(--text-muted);
 }
 

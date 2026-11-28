@@ -2150,6 +2150,23 @@ class TaskMenuModal extends Modal {
 			autoGrowTextarea(descTextarea);
 		});
 		descRow.appendChild(descTextarea);
+		// Clears the description outright (distinct from the toggle
+		// button above, which only hides the row without touching the
+		// text) and collapses the row closed, matching the empty-
+		// description default every other row starts in.
+		const descDeleteBtn = document.createElement('button');
+		descDeleteBtn.className = 'work-btn work-btn-ghost work-tm-desc-delete-btn';
+		descDeleteBtn.textContent = '✕';
+		descDeleteBtn.setAttribute('title', 'Delete description');
+		descDeleteBtn.addEventListener('click', () => {
+			descTextarea.value = '';
+			item.description = undefined;
+			this.plugin.scheduleSave();
+			descToggleBtn.classList.toggle('is-active', false);
+			descOpen = false;
+			applyDescOpenState();
+		});
+		descRow.appendChild(descDeleteBtn);
 		li.appendChild(descRow);
 
 		// Initial sizing for an already-open description (loaded with
