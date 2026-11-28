@@ -42,6 +42,20 @@ Entries are filed in phase order, so "what do I need to know before Phase N" is 
 - **Phase 6's description row had two independent layout bugs.** The row's inner wrapper was named `work-tm-row-main`, which is also what `` `work-tm-row-${item.type}` `` produces on the `<li>` of a Main task, so the wrapper's `display: flex` also applied to the whole row and put the description beside the task line instead of under it — renamed to `work-tm-row-head`. Separately, `applyDescOpenState` set `display: block` inline, which overrode that row's own `display: flex` and block-stacked the textarea and its delete button; it now sets `flex`. **A new class under `work-tm-row-` must not collide with an `item.type` value.**
 - **Also added in the same pass, outside this plan's scope:** board fences are now inert outside the note their role is configured to use (`fenceIsOnRoleNote`). Testing a board in any note other than `settings.dashboardNotePath` now shows a placeholder naming the configured note rather than a live board. See `community-plugin-and-week-layouts.md` for the full entry.
 
+**Phase 4 — Addition: undo gained a redo partner.** The plan specified Control+Z only. `UndoStack` shipped as a cursor-based stack with `canRedo`/`redo` and a `UNDO_STACK_MAX_ENTRIES` cap, and `TaskMenuModal` registers `['Mod', 'Shift'], 'z'` alongside `['Mod'], 'z'` (commit `3af45a8`, rerouted through `Scope` in `acb7d18`). Observed in the shipped source. Decision: kept. A stack that can walk backwards costs nothing extra to walk forwards, and the cursor model was the simplest correct way to drop redo history on a new push. Later phases that push an undo entry get redo for free and must supply both `undo()` and `redo()` on the entry.
+
+**Phase 6 — Addition: a delete button on the Task Menu row's description.** Not in the plan, which described only a description field on the row. Commit `e0331b9` adds a `work-tm-desc-delete-btn` so a description can be cleared without selecting its text and deleting it by hand. Decision: kept; it is the only way to get an item back to "no description" and so back to emitting no `> ` continuation line at all. Note the layout consequence recorded in the Phase 6 bullet above — the delete button is why that row needs `display: flex` rather than `block`.
+
+**Cross-phase — `refreshWorkListViews` no longer round-trips `setViewState`; it redraws through a widget registry.** The plan's "Two modals, not one re-skinned modal" decision justified stacking the Template Menu by citing the `setViewState` teardown that `TaskMenuModal.onClose` used to pay. Commit `50472a0` replaced that: `registerWeekWidget` maintains a `weekWidgets` set and `refreshWorkListViews()` is now a synchronous `for (const widget of this.weekWidgets) widget.rerender()`. The round trip was discarding the reader's scroll position every time the Task Menu closed. **The decision to stack modals still stands** — it matches how all existing modals compose, and Phase 9 should not revisit it — but its original justification is void, so the decision text has been rewritten rather than left citing a mechanism that no longer exists. Consequence for Phase 7: editing a description from the board can repaint in place without losing scroll, which is strictly better than what the plan assumed. Three call sites still `await` this now-synchronous method (harmless; awaiting `undefined` resolves immediately) and are left alone rather than swept into an unrelated commit.
+
+**Cross-phase — `refreshAllMarkdownViews` is scoped by rendered class and carries ephemeral state.** Commit `f603585`. It now filters leaves on `contentEl.querySelector('.work-dashboard')` instead of rebuilding every open markdown view, and passes `getEphemeralState()` through `setViewState`'s own `eState` argument so a settings commit keeps scroll and cursor. Path alone was the wrong filter, because a placeholder names the configured path and so every fence in the vault restates itself on a path edit. Unchanged in purpose: this is still the only thing that can re-evaluate which *branch* a fence takes, which a widget rerender cannot do.
+
+**Cross-phase, rejected approach — refreshing Live Preview by nudging the editor cursor.** Commit `d553759` replaced the `setViewState` refresh with a synthetic cursor move intended to make Live Preview re-run the code block processor, refined in `3c044c7`, then **reverted** in `f18f382` ("revert the Live Preview refresh churn"). A related attempt to nudge the dashboard note's file cache first landed in `a96098c`. What the sequence actually surfaced was a different root cause: the board was rendering in a note that was not the configured dashboard note, so no refresh mechanism could ever have worked (see `9744233` and the fence-inert entry in `community-plugin-and-week-layouts.md`). Decision: the widget registry in `50472a0` is the supported mechanism. **Do not reach for a cursor nudge, a file-cache nudge, or any other synthetic editor event to force a re-render** — if a board looks stale, check `fenceIsOnRoleNote` first.
+
+**Cross-phase — allowlist addition: `docs/plans/community-plugin-and-week-layouts.md`.** Commit `9744233` wrote a deviation entry into the *other* plan's log, and that file was not in this plan's `Shape of the change`. Recorded late rather than in the same commit, which the protocol asks for. The placement itself was right: the fence-inert change belongs to that plan's scope, not this one. The file is now on the allowlist below, scoped to deviation entries for work that belongs to that plan.
+
+**Cross-phase — the two archive serializer paths are verified by isolation test, not yet by a live Roll Week.** Phase 4's `<br>` encoding and Phase 6's `> ` continuation lines had shipped with no evidence either had ever reached the archive note: as of Nov 28 there was no `<br>` and no `> ` line anywhere in the dev vault, and `data.json` held 47 items with zero descriptions and zero multi-line text. A harness loading the real `main.js` under a stubbed `obsidian` module and round-tripping `serializeWeek` → `importWeekBlock` over a week containing a multi-line task, a single-line description, a multi-line description, and a Main bullet with a description passed all 28 checks: text with newlines survives the `<br>` encode/decode, descriptions reattach to the right item, `> ` lines match neither `ITEM_RE` nor `CHECKBOX_RE`, no raw newline escapes the encoder, and the archive navigator's checkbox count stays at 3 rather than being inflated by continuation lines. **Still unknown and owner-checkable only:** how Obsidian *renders* a `> ` line that sits at the same tab depth as its list item, and whether a real Roll Week writes what the harness predicts.
+
 ## Shape of the change
 
 A living allowlist. Touching a file not listed here is itself a deviation: stop, name the file and why, and wait. An approved addition is appended to this section in the same commit as the code that touches it.
@@ -53,6 +67,7 @@ A living allowlist. Touching a file not listed here is itself a deviation: stop,
 - `manifest.json`, `versions.json` — version bump to `0.4.0`.
 - `CHANGELOG.md`, `README.md` — new features documented.
 - `docs/plans/task-menu-templates-and-descriptions.md` — this plan.
+- `docs/plans/community-plugin-and-week-layouts.md` — **deviation entries only**, and only for work that belongs to that plan's scope rather than this one. Added to the allowlist after the fact; see the cross-phase deviation entry above. No other section of that file may be edited from this plan.
 
 **Work vault repo (`JP-Work-Vault`), data only:** `.obsidian/plugins/work-dashboard/data.json` gains `templates`, `settings.defaultTaskType`, `settings.defaultTemplateId`, and per-item `description`. Committed on its own as `chore(data): snapshot work dashboard data`, never inside a phase commit.
 
@@ -62,6 +77,8 @@ A living allowlist. Touching a file not listed here is itself a deviation: stop,
 
 Scoped to facts that would change the plan if false.
 
+> **Read this section as a dated record, not as navigation.** Every line number below was observed on Nov 28, 2026 against the 6,500-line `main.js` that existed *before* any phase landed, and several of the facts are deliberately no longer true — Phase 3 fixed the leaked completion event, Phase 1 added the shared confirm, Phase 2 fixed the fold level. `main.js` is 7,383 lines as of Phase 6. For current locations use the **Symbol map** below, which is the only place in this plan that carries live line numbers.
+
 - **Today is already tracked, with no new mechanism and no Obsidian setting.** `todayIsoDateLocal()` exists at `main.js:617` and `renderDayCard` already compares against it to draw the today-ring at `main.js:1151`. Observed. This fully answers the "how do we know the user's current day without a DOM freeze" concern: it is one `Date` construction, already on the render path. No file-creation-date feature, no `vault.on` listener, no toggle.
 - **The task text is already a separate DOM element from the checkbox.** `renderDayItems` builds `input.work-item-checkbox` at `main.js:1105` and `span.work-item-text` at `main.js:1123` as siblings. Observed. Click-to-open-details therefore carries no structural misclick risk against the checkbox.
 - **There is no shared confirm component and no undo stack anywhere.** Observed: 16 separate `Modal` subclasses, each hand-rolling its own Cancel/Confirm row; `rg "ctrlKey|metaKey"` returns nothing. Deleting a tag (`main.js:1547`) and deleting a task row (`main.js:1692`) run immediately with no confirmation at all. The owner's modularity concern is valid and unaddressed.
@@ -69,6 +86,39 @@ Scoped to facts that would change the plan if false.
 - **The reported Close Dropdown level bug is in the Art Vault build only.** `archiveHeadingFoldInfo` skips `match[1].length < 2`, so it emits a fold for every heading at level 2 or deeper, collapsing `## November` along with its weeks. `clickOpenHeadingFolds` likewise selects `h2` and `.HyperMD-header-2`. Observed in the diff.
 - **New top-level and new settings keys both migrate themselves.** `onload` does `Object.assign(buildDefaultData(), loaded)` at `main.js:3849` for top-level keys and re-merges `buildDefaultData().settings` under the loaded settings at `main.js:3863`. Observed. `templates` and the two new settings keys need no bespoke migration function, only a `SCHEMA_VERSION` bump to 6.
 - **A description line can round-trip through the archive serializer.** `ITEM_RE` (`main.js:436`) requires `- ` after the tabs, and `CHECKBOX_RE` (`main.js:2023`) requires `- [x]`, so a `\t+> text` continuation line matches neither — it cannot be mistaken for a task or counted in the archive navigator's done/total. Observed by reading both patterns.
+
+## Symbol map
+
+Current as of Phase 6 (`main.js`, 7,383 lines; `f603585`). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
+
+| Symbol | Line | Needed by |
+|---|---|---|
+| `normalizeTagName` | 392 | Phase 8 (template names reuse the tag rule, if wanted) |
+| `serializeDayBlock` | 439 | reference for template serialization |
+| `ITEM_RE` / `DESCRIPTION_RE` | 489 / 493 | archive round-trip safety |
+| `importWeekBlock` | 510 | archive round-trip safety |
+| `SCHEMA_VERSION` (= 6) | 655 | Phase 8 bumps to 7 for `templates` |
+| `buildDefaultData` | 658 | Phase 8 adds `templates` and `defaultTemplateId` |
+| `todayIsoDateLocal` | 710 | Phase 10's date boundary |
+| `MARKDOWN_HINT_RE` (already carries `<br`) | 1157 | Phase 7's detail view rendering |
+| `renderItemText` | 1165 | Phase 7 |
+| `renderDayItems` | 1188 | Phase 7 adds the description glyph here |
+| `work-item-checkbox` | 1210 | Phase 7 — sibling of the click target |
+| `work-item-text` | 1228 | **Phase 7's click target** |
+| `renderDayCard` / `is-today` | 1249 / 1257 | Phase 10's date boundary precedent |
+| `ConfirmModal` | 1382 | Phases 9 and 10 |
+| `UndoStack` | 1448 | Phase 10's apply-template undo entry |
+| `CreateTagModal` | 1490 | |
+| `AddTaskModal` | 1559 | |
+| `TaskMenuModal` | 1656 | |
+| `renderWeekSection` | 1858 | **Phase 8's button placement** |
+| `buildTaskRow` | 1986 | |
+| `CHECKBOX_RE` | 2576 | archive navigator done/total |
+| `recordCompletion` / `removeCompletion` | 4864 / 4871 | Phase 10 — applying over a done day |
+| `notifyCompletionChange` | 4919 | |
+| `deleteTag` | 5026 | |
+| `registerWeekWidget` | 5218 | Phase 7 — how a board repaint reaches the DOM |
+| `refreshWorkListViews` (in-place, synchronous) | 5392 | Phases 7 and 10 |
 
 ## Measured analysis — the DOM-freeze concern
 
@@ -147,7 +197,9 @@ Owner-confirmed. Do not re-decide these mid-execution.
 
 **Control+Z covers structural operations only** — delete row, add task, drag-reorder, indent/outdent, delete tag, apply template — and never intercepts Control+Z inside a focused text field, where the browser's native undo already works. A Shift+Enter line break is deliberately **not** on that list: it is an edit to one field's text, which the textarea's own native undo already reverses.
 
-**Two modals, not one re-skinned modal.** Template Menu opens stacked on top of the Task Menu. `TaskMenuModal.onClose` runs `flushSave()` plus a `setViewState` round-trip (`main.js:4581`), so reusing the Task Menu's own container would pay that teardown cost on every trip to the template list and back. Stacking avoids it entirely and matches how all 16 existing modals already compose.
+**Two modals, not one re-skinned modal.** Template Menu opens stacked on top of the Task Menu. Reusing the Task Menu's own container would mean emptying and rebuilding `contentEl` on every trip to the template list and back — both week sections, every day list, and every row's tag dropdown — where stacking leaves all of it mounted and untouched. It also matches how all 16 existing modals already compose, and keeps `TaskMenuModal.onClose`'s `flushSave()` + `refreshWorkListViews()` firing exactly once, when the Task Menu itself closes, rather than once per visit to the template list.
+
+> Superseded reasoning, kept so the change is legible: this decision originally cited a `setViewState` round-trip inside `refreshWorkListViews` as the teardown cost being avoided. Commit `50472a0` replaced that round-trip with an in-place widget rerender, so that specific cost no longer exists. The decision is unchanged; only its justification was rewritten. See the cross-phase deviation entry above.
 
 ## Phases
 
@@ -177,13 +229,29 @@ Owner-confirmed. Do not re-decide these mid-execution.
 
 **Phase 6 — Task descriptions: data, inputs, serializer.** Optional `description` on items; a field in `AddTaskModal` and the Task Menu row; a `\t+> ` continuation line in `serializeDayBlock` with matching support in `importWeekBlock`. Schema bump to 6. Commit `feat: add optional task descriptions`.
 
-**Phase 7 — Task Details view.** Click `work-item-text` to open a read-only title/tag plus an editable description; a persistent glyph marks rows that have one. Commit `feat: open task details from the board`.
+**Phase 7 — Task Details view.** Add `TaskDetailsModal`: title and tag read-only with a line pointing at the Task Menu for structural edits, description editable and saved on close. Open it from a click on `work-item-text` (line 1228), which is already a sibling of `work-item-checkbox` (line 1210), so the checkbox is untouched. Mark rows that carry a description with a persistent glyph built in `renderDayItems` (line 1188), and give the text span a pointer cursor so the affordance is not hidden. Repaint through `refreshWorkListViews()` (line 5392), which is now an in-place widget rerender and will not cost the reader their scroll position. Commit `feat: open task details from the board`.
 
-**Phase 8 — Template data layer and Save as Template.** `data.templates`, `settings.defaultTemplateId`, and a Save as Template button on each week section header in the Task Menu. Commit `feat: save a week as a reusable template`.
+**Verify:** clicking the text opens details without toggling the checkbox; editing the description there shows up on the board and in the Task Menu row without a reload; a row with no description shows no glyph; the modal is read-only for title and tag.
 
-**Phase 9 — Template Menu modal.** Two columns: search, sort by alphabetical / date created / recently chosen, named rows with created date and a confirm-guarded delete on the left; a full read-only preview on the right. Commit `feat: add the template menu with search and preview`.
+**Stop and ask if:** the click target has to move off `work-item-text` to avoid interfering with `MarkdownRenderer` output, since that would reopen the misclick question the plan already settled.
 
-**Phase 10 — Choose Template, default, and Apply.** Choose Template / Current Template toggle, Apply to This Week, Apply to Next Week, and the date-boundary confirm offering Cancel / Replace Including Today / Replace Excluding Today. Roll Week's new Next Week uses the default template. Commit `feat: apply templates to this and next week`.
+**Phase 8 — Template data layer and Save as Template.** Add `data.templates` (`{ id, name, createdAt, lastChosenAt, note, days }`, items stored **without** `id` and **without** `done` per the measured-analysis mitigation) and `settings.defaultTemplateId`. `lastChosenAt` starts `null` and is written by Phase 10's Choose Template; it exists here because Phase 9's "recently chosen" sort has nothing else to order on, and discovering that mid-Phase-9 would mean a schema change inside a UI phase. Bump `SCHEMA_VERSION` (line 655) to 7 and extend `buildDefaultData` (line 658); both migrate themselves through the existing `onload` merges, so add no migration function. Put a right-aligned `[Save as Template] [Template Menu]` pair on **each** week section header in `renderWeekSection` (line 1858) — owner-confirmed placement, see the resolved open item below. Save as Template prompts for a name and refuses an empty or duplicate one. Commit `feat: save a week as a reusable template`.
+
+**Verify:** saving This Week and Next Week produces two distinct templates; reopening the Task Menu still shows them; `data.json` carries no `id` or `done` inside a stored template.
+
+**Stop and ask if:** a template needs to store anything beyond the five listed keys, which would mean the shape was wrong rather than incomplete.
+
+**Phase 9 — Template Menu modal.** `TemplateMenuModal`, opened stacked on top of the Task Menu (see the Two modals decision). Left column: a search box, a sort selector offering alphabetical / date created / recently chosen, and one row per template showing its name, created date, and a delete button guarded by `ConfirmModal` (line 1382) with `destructive: true`. Right column: a full read-only preview of the selected template. Filter and sort in memory against `data.templates` and rebuild only the left list on a keystroke — never the preview. **Any hotkey this modal registers must go through the modal's own `Scope`, not a DOM listener** (see the Phase 4 deviation). Commit `feat: add the template menu with search and preview`.
+
+**Verify:** typing in the search box narrows the list with no visible lag and leaves the preview alone; all three sort orders reorder correctly; deleting asks first and cancelling by button, Esc, or an outside click leaves the template in place; closing the Template Menu returns to a Task Menu that never re-rendered.
+
+**Stop and ask if:** the preview needs to be editable, or the left list needs anything Phase 8's template shape does not already carry. Sorting by "recently chosen" reads `lastChosenAt`, which is `null` for every template until Phase 10 writes it — sort those last rather than hiding them.
+
+**Phase 10 — Choose Template, default, and Apply.** Choose Template / Current Template toggle writing `settings.defaultTemplateId` and stamping `lastChosenAt`. Apply to This Week and Apply to Next Week, both routed through `ConfirmModal`'s `extraButtons` (line 1382) for the three-way Cancel / Replace Including Today / Replace Excluding Today choice — the component already supports this shape, so do not hand-roll a new modal. The boundary comes from `todayIsoDateLocal()` (line 710), matching how `renderDayCard` already decides the today-ring (line 1257). Applying regenerates item ids and sets `done: false`, and pushes one `UndoStack` entry (line 1448) carrying both `undo()` and `redo()`. Roll Week's new Next Week uses the default template instead of `blankWeekSkeleton`. Commit `feat: apply templates to this and next week`.
+
+**Verify:** days before today are byte-identical after an apply under both Replace options; Replace Excluding Today leaves today alone and Replace Including Today overwrites it; cancelling by button, Esc, or an outside click changes nothing; Control+Z reverses a whole apply in one step; a completion event recorded on a preserved day survives.
+
+**Stop and ask if:** applying would overwrite a day whose tasks carry completion events — the plan's date rule says that cannot happen for past days, so hitting that case means the boundary logic is wrong.
 
 **Phase 11 — Docs, release, final verification.** README and CHANGELOG, bump to `0.4.0`, tag and release with an explicit go-ahead, apply to both real vaults, and record which verifications are owner-confirmed versus unknown. Commit `docs: document templates and descriptions for 0.4.0`.
 
@@ -191,11 +259,21 @@ Owner-confirmed. Do not re-decide these mid-execution.
 
 Three to four phases per session. Each session starts by reading the plan file and re-verifying the repo state its first phase depends on, and ends by stating what is complete, what is uncommitted, and what comes next.
 
-- Session A: Phases 0-3 — reconcile, shared primitives, both bug fixes
-- Session B: Phases 4-6 — keyboard, tag identity, descriptions
+- Session A: Phases 0-3 — reconcile, shared primitives, both bug fixes *(complete)*
+- Session B: Phases 4-6 — keyboard, tag identity, descriptions *(complete, with eleven unplanned follow-up commits; all are recorded in the Deviations section above, and the two that constrain later work are the `Scope`-not-DOM-listener rule for modal hotkeys and the in-place widget rerender replacing `setViewState`)*
+- Session B.1: reconciliation — line references refreshed into the Symbol map, the Two modals justification rewritten, six deviation entries backfilled, the cross-plan file added to the allowlist, the Save as Template placement settled, and the two archive serializer paths covered by an isolation harness *(complete)*
 - Session C: Phases 7-9 — detail view, template data, template menu
 - Session D: Phases 10-11 — apply and release
 
-## Open item for the owner, non-blocking
+**Starting Session C cold.** Read this file first, then confirm three things before touching code: the repo's working tree is clean; the Symbol map's line numbers still resolve (`rg -n 'work-item-text|renderWeekSection|class ConfirmModal' main.js`); and the two outstanding owner verifications below are either done or knowingly deferred. Nothing else from Sessions A or B is needed.
 
-"Save as Template far right of This Week and Next Week" is planned as a right-aligned `[Save as Template] [Template Menu]` pair on **each** week section header in the Task Menu, since those are the only two places that text appears (`renderWeekSection`, `main.js:1557`). If a single shared pair at the top of the Task Menu was meant instead, say so at Phase 8 and it is a one-line placement change.
+## Resolved open items
+
+- **Save as Template placement — settled Nov 28, 2026.** A right-aligned `[Save as Template] [Template Menu]` pair on **each** week section header in `renderWeekSection` (line 1858). Each Save as Template saves the week it sits on, which removes any "which week am I saving" ambiguity. Owner-confirmed; do not re-decide at Phase 8.
+
+## Outstanding owner verification
+
+Carried forward because no later phase can close these without a human looking at Obsidian.
+
+1. **Phase 4 / Phase 6 archive round trip, live.** The isolation harness passes all 28 checks (see the cross-phase deviation entry), but no real Roll Week has written a `<br>` or a `> ` continuation line into an archive note yet. Create a task with a Shift+Enter line break and a task with a description, run Roll Week, then run the dry-run import command and confirm it reports a clean round trip.
+2. **How Obsidian renders a `> ` continuation line.** The harness proves the line cannot be mistaken for a task or counted as a checkbox. It cannot say whether Obsidian renders it visually attached to its list item or as a separate blockquote. Worth a look during check 1; if it reads badly, that is a serializer-format question, not a data-integrity one.
