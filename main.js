@@ -2183,7 +2183,16 @@ class TaskMenuModal extends Modal {
 		// detached fragment at this point and `scrollHeight` would read 0.
 		let descOpen = !!item.description;
 		const applyDescOpenState = () => {
-			descRow.style.display = descOpen ? 'block' : 'none';
+			// `flex`, not `block` -- `.work-tm-row-description` is a flex
+			// row (textarea + delete button side by side, see
+			// styles.css), and this inline style otherwise overrides
+			// that class's `display: flex` (inline styles always beat a
+			// class selector), silently falling back to block-stacking
+			// the textarea and button whenever the row is open. That
+			// stacking was the reported "X button below and attached to
+			// the description" -- unrelated to the `work-tm-row-head`
+			// rename, which only fixed the outer `<li>` collision.
+			descRow.style.display = descOpen ? 'flex' : 'none';
 		};
 		applyDescOpenState();
 		descToggleBtn.classList.toggle('is-active', !!item.description);
@@ -5251,29 +5260,32 @@ module.exports = class WorkDashboard extends Plugin {
 	 * way to force a markdown view to recreate itself, and was confirmed
 	 * (by the owner) still working for this mode.
 	 *
-	 * Live Preview / Source mode: the same round-trip was confirmed NOT
-	 * to refresh it. Separately confirmed (by the owner): moving the
-	 * mouse so the cursor enters a `work-week`/`work-week-next` block's
-	 * raw-source view, then leaves it again, *does* refresh it correctly.
-	 * That tracks with how Obsidian's Live Preview actually decides
-	 * whether to show a code block as its rendered widget or as raw
-	 * source — by whether the cursor/selection currently overlaps the
-	 * block's line range — re-running our registered processor only when
-	 * that overlap *changes*. This replaces the round-trip for these
-	 * leaves with the same transition, triggered programmatically rather
-	 * than by hand: scan `editor.getValue()` for each such fence's
-	 * opening line (a plain text scan, the same approach
-	 * `archiveHeadingFoldInfo` already uses elsewhere in this file, not
-	 * `metadataCache`), move the cursor onto it (entering the block),
-	 * then immediately back to wherever it already was (leaving again) —
-	 * a true no-op from the user's point of view, since the cursor ends
-	 * up exactly where it started.
+	 * Live Preview / Source mode: that same round-trip was confirmed NOT
+	 * to refresh it, and neither was a since-tried cursor nudge into and
+	 * back out of the block's line range. What *was* confirmed (by the
+	 * owner, independently, twice) to refresh it correctly: navigating
+	 * the leaf away to a different note and back. `setViewState` to an
+	 * identical `{type: 'markdown', state: {file: WORK_LIST_PATH, ...}}`
+	 * apparently does not actually tear down and rebuild the Live
+	 * Preview widget cache the way a real `openFile` to a *different*
+	 * file does — plausibly because Obsidian restores the leaf's cached
+	 * ephemeral/editor state when the destination state looks unchanged,
+	 * which a swap to another file's content can't do. This reproduces
+	 * the owner's own working action programmatically: `openFile` to the
+	 * archive note (already a real, always-open-able note this plugin
+	 * depends on elsewhere, e.g. `jumpToArchiveHeading`), then back to
+	 * the dashboard note at the exact cursor/scroll position it was at,
+	 * via `eState` — the same `openFile(file, {eState})` round-trip
+	 * `jumpToArchiveHeading` already uses for its own leaf-reuse case.
 	 */
 	async refreshWorkListViews() {
 		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
 			const leafFile = leaf.view && leaf.view.file;
 			return leafFile && leafFile.path === WORK_LIST_PATH;
 		});
+		if (!leaves.length) return;
+
+		const detourFile = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
 		for (const leaf of leaves) {
 			const view = leaf.view;
 			const mode = typeof view.getMode === 'function' ? view.getMode() : null;
@@ -5284,19 +5296,12 @@ module.exports = class WorkDashboard extends Plugin {
 				continue;
 			}
 
-			const editor = view.editor;
-			if (!editor || typeof editor.setCursor !== 'function' || typeof editor.getValue !== 'function') continue;
-			const lines = editor.getValue().split('\n');
-			const blockStartLines = [];
-			for (let i = 0; i < lines.length; i++) {
-				if (/^```work-week(-next)?\s*$/.test(lines[i].trim())) blockStartLines.push(i);
-			}
-			if (!blockStartLines.length) continue;
-			const originalCursor = editor.getCursor();
-			for (const lineIdx of blockStartLines) {
-				editor.setCursor({ line: lineIdx, ch: 0 });
-			}
-			editor.setCursor(originalCursor);
+			if (!detourFile || !view.file || typeof leaf.openFile !== 'function') continue;
+			const ephemeralState =
+				typeof view.getEphemeralState === 'function' ? view.getEphemeralState() : null;
+			const originalFile = view.file;
+			await leaf.openFile(detourFile);
+			await leaf.openFile(originalFile, ephemeralState ? { eState: ephemeralState } : undefined);
 		}
 	}
 
