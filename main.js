@@ -413,7 +413,15 @@ function serializeDayBlock(dayKey, items, tags) {
 		const prefix = item.type === 'sub' ? `- [${item.done ? 'x' : ' '}] ` : '- ';
 		const tagName = tagNameFor(item.tagId, tags);
 		const tagSuffix = tagName ? ` (${tagName})` : '';
-		lines.push(`${tabs}${prefix}${item.text}${tagSuffix}`);
+		// Phase 4: a Shift+Enter line break inside one task's text is a
+		// literal '\n' in memory (see TaskMenuModal's auto-growing
+		// textarea). Written raw it would start a second, un-prefixed
+		// archive line and break `ITEM_RE`/`importWeekBlock`'s one-line-
+		// per-item assumption. Encoding it as an inline '<br>' keeps the
+		// whole item on one physical line -- the same idiom this function
+		// already uses for the day marker's `<mark>` above.
+		const encodedText = (item.text || '').replace(/\n/g, '<br>');
+		lines.push(`${tabs}${prefix}${encodedText}${tagSuffix}`);
 	}
 	return lines.join('\n');
 }
@@ -502,6 +510,14 @@ function importWeekBlock(lines, tags, anchorDate) {
 				tagId = existingTag.id;
 			}
 		}
+
+		// Phase 4: decode the archive's '<br>' line-break encoding back
+		// into the in-memory '\n' the Task Menu's textarea and the
+		// board's `white-space: pre-wrap` rendering both expect. Run
+		// after the tag-suffix regex above, which needs the line to
+		// still be exactly one physical line (no real '\n') while its
+		// un-anchored '.' runs.
+		text = text.replace(/<br>/g, '\n');
 
 		days[currentDayKey].push({
 			id: nextId('i'),
@@ -602,6 +618,9 @@ function buildDefaultData() {
 			// than writing a size no one chose.
 			taskMenuWidth: null,
 			taskMenuHeight: null,
+			// Phase 4: which type Add Task preselects. Defaults to Main
+			// task (bullet), matching the owner's stated default.
+			defaultTaskType: 'main',
 		},
 		// `idsDeduped` is deliberately absent here. It guards the one-time
 		// scan in `dedupeItemIds`, and Object.assign(buildDefaultData(),
@@ -1056,7 +1075,12 @@ function applyLegacyArchiveImport(noteText, report) {
 // save; they never trigger a re-render of the board (see PLAN.md Phase 10).
 // ---------------------------------------------------------------------------
 
-const MARKDOWN_HINT_RE = /\[\[|\]\(|<mark|`|\*\*/;
+// Phase 4: `<br` is included so a line that still carries a literal '<br>'
+// (the archive's line-break encoding, normally decoded back to '\n' by
+// `importWeekBlock` before it ever reaches here) always takes the
+// `MarkdownRenderer` branch below rather than displaying the tag
+// literally as plain text.
+const MARKDOWN_HINT_RE = /\[\[|\]\(|<mark|<br|`|\*\*/;
 
 /** True if `text` contains markdown syntax expensive enough to need MarkdownRenderer. */
 function needsMarkdownRender(text) {
@@ -1068,7 +1092,14 @@ function renderItemText(el, text, plugin, ctx) {
 	if (needsMarkdownRender(text)) {
 		const child = new MarkdownRenderChild(el);
 		ctx.addChild(child);
-		MarkdownRenderer.render(plugin.app, text || '', el, WORK_LIST_PATH, child);
+		// Phase 4: a task's own internal line break is stored in memory as
+		// a plain '\n' (see TaskMenuModal's textarea). CommonMark treats a
+		// single '\n' inside one paragraph as a soft break -- rendered as
+		// a plain space -- so an explicit '<br>' is spliced in here to
+		// force the same hard break the plain-text fast path below gets
+		// for free from `.work-item-text`'s `white-space: pre-wrap`.
+		const rendered = (text || '').replace(/\n/g, '<br>\n');
+		MarkdownRenderer.render(plugin.app, rendered, el, WORK_LIST_PATH, child);
 	} else {
 		el.setText(text || '');
 	}
@@ -1233,6 +1264,12 @@ function clampTaskMenuSize(width, height, viewportWidth, viewportHeight) {
 	};
 }
 
+/** Resizes a `<textarea>` to exactly fit its current content: collapse to `auto` first so shrinking (deleting a line) is measured correctly, then set the height to the resulting `scrollHeight`. Shared by the Task Menu row's title and (Phase 6) description fields. */
+function autoGrowTextarea(el) {
+	el.style.height = 'auto';
+	el.style.height = `${el.scrollHeight}px`;
+}
+
 /** Finds the contiguous run [startIndex, endIndex) that belongs to the item at startIndex: itself plus every following item with a strictly deeper indent. */
 function chunkRange(items, startIndex) {
 	const baseIndent = items[startIndex].indent;
@@ -1241,7 +1278,7 @@ function chunkRange(items, startIndex) {
 	return end;
 }
 
-/** Splices a contiguous chunk out of `sourceItems` and into `targetItems` at `targetIndex`, correcting for the same-array shift when moving forward. */
+/** Splices a contiguous chunk out of `sourceItems` and into `targetItems` at `targetIndex`, correcting for the same-array shift when moving forward. Returns `{ chunk, insertAt }` — the resolved insertion index, not just the requested one — so a caller building a Phase 4 undo entry can invert the move exactly. */
 function moveChunk(sourceItems, startIndex, endIndex, targetItems, targetIndex) {
 	const chunk = sourceItems.splice(startIndex, endIndex - startIndex);
 	let insertAt = targetIndex;
@@ -1250,7 +1287,7 @@ function moveChunk(sourceItems, startIndex, endIndex, targetItems, targetIndex) 
 	}
 	insertAt = Math.max(0, Math.min(insertAt, targetItems.length));
 	targetItems.splice(insertAt, 0, ...chunk);
-	return chunk;
+	return { chunk, insertAt };
 }
 
 /** Bound applied to `UndoStack` so a long Task Menu session cannot grow its history unbounded in memory. */
@@ -1467,6 +1504,10 @@ class AddTaskModal extends Modal {
 		const typeSelect = typeRow.createEl('select', { cls: 'work-tm-select' });
 		typeSelect.createEl('option', { value: 'main', text: 'Main task (bullet)' });
 		typeSelect.createEl('option', { value: 'sub', text: 'Subtask (checkbox)' });
+		// Phase 4: preselects whichever type `settings.defaultTaskType`
+		// names, rather than relying on option order (which happens to
+		// default to 'main' too, but only incidentally).
+		typeSelect.value = this.plugin.data.settings.defaultTaskType || 'main';
 
 		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		tagRow.createEl('label', { text: 'Tag' });
@@ -1522,6 +1563,11 @@ class TaskMenuModal extends Modal {
 		super(app);
 		this.plugin = plugin;
 		this.dragState = null; // { items, startIndex, endIndex }
+		// Phase 4: one undo stack per Task Menu session, covering delete
+		// row, add task, drag-reorder, and indent/outdent -- see the
+		// `UndoStack` doc comment for the full list and why tag delete
+		// and (later) template delete are deliberately not on it.
+		this.undoStack = new UndoStack();
 	}
 
 	onOpen() {
@@ -1530,7 +1576,32 @@ class TaskMenuModal extends Modal {
 		this.contentEl.addClass('work-tm-content');
 		this.applySavedSize();
 		this.attachResizeHandles();
+		this.attachUndoKeyHandler();
 		this.render();
+	}
+
+	/**
+	 * Control+Z / Command+Z undoes the last structural operation;
+	 * +Shift redoes it. Skipped entirely while focus is inside an
+	 * `INPUT` or `TEXTAREA` -- the browser's own native per-field undo
+	 * already handles everything typed there, including a Shift+Enter
+	 * line break, and intercepting it here would fight that rather than
+	 * complement it (see the plan's design decisions).
+	 */
+	attachUndoKeyHandler() {
+		this.modalEl.addEventListener('keydown', (e) => {
+			if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey)) return;
+			const targetTag = e.target && e.target.tagName;
+			if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return;
+			e.preventDefault();
+			// Each pushed entry's own `undo`/`redo` closure re-renders
+			// (or, for indent/outdent, patches the DOM directly) exactly
+			// as much as that operation needs -- not uniformly here, so
+			// an indent/outdent undo doesn't pay a full rebuild and lose
+			// focus on the row being edited.
+			if (e.shiftKey) this.undoStack.redo();
+			else this.undoStack.undo();
+		});
 	}
 
 	onClose() {
@@ -1732,6 +1803,23 @@ class TaskMenuModal extends Modal {
 				// item's tagId is assigned, not just the edit-row dropdown.
 				this.plugin.syncCompletionTag(item, item.tagId);
 				this.plugin.scheduleSave();
+				// Phase 4: undo removes exactly the item just added, redo
+				// re-adds it at the same index. Added after `scheduleSave`,
+				// mirroring the delete-row entry's shape below.
+				this.undoStack.push({
+					undo: () => {
+						const idx = items.indexOf(item);
+						if (idx !== -1) items.splice(idx, 1);
+						this.plugin.scheduleSave();
+						this.render();
+					},
+					redo: () => {
+						items.push(item);
+						this.plugin.syncCompletionTag(item, item.tagId);
+						this.plugin.scheduleSave();
+						this.render();
+					},
+				});
 				// Full rebuild, not just this day's list: a tag created from
 				// Add Task must also show up in every other day's dropdown and
 				// in the tag manager above.
@@ -1747,7 +1835,43 @@ class TaskMenuModal extends Modal {
 			const li = this.buildTaskRow(listEl, items, item, index);
 			listEl.appendChild(li);
 		});
+		// Phase 4: a `<textarea>`'s `scrollHeight` only reflects its real
+		// content height once it is attached to the live document --
+		// sized here, after every row's `<li>` above has actually been
+		// appended, rather than inside `buildTaskRow` itself where the
+		// element is still a detached fragment and would measure 0.
+		listEl.querySelectorAll('textarea').forEach((ta) => autoGrowTextarea(ta));
 		this.attachListDropZone(listEl, items);
+	}
+
+	/**
+	 * Splices the chunk starting at `start` out of `items` and clears its
+	 * completion events (Phase 3's rule: a deleted task should not keep
+	 * lighting a heatmap day it no longer exists to justify), notifying
+	 * the heatmap once. Shared by the delete button and the undo stack's
+	 * redo closure so both paths clear completions identically. Returns
+	 * the removed `chunk` and a `removedCompletions` list (`{ itemId,
+	 * tagId, ts }` per cleared event) so a caller building an undo entry
+	 * can replay them later.
+	 */
+	deleteChunkAt(items, start) {
+		const end = chunkRange(items, start);
+		const chunk = items.splice(start, end - start);
+		const removedCompletions = [];
+		let removedTs = null;
+		for (const sub of chunk) {
+			const ts = this.plugin.removeCompletion(sub);
+			if (ts != null) {
+				removedTs = ts;
+				removedCompletions.push({ itemId: sub.id, tagId: sub.tagId, ts });
+			}
+		}
+		this.plugin.scheduleSave();
+		// `notifyCompletionChange` coalesces onto a single animation frame
+		// regardless, so one call after the loop matches that existing
+		// batching idiom.
+		if (removedTs != null) this.plugin.notifyCompletionChange(removedTs);
+		return { chunk, removedCompletions };
 	}
 
 	buildTaskRow(listEl, items, item, index) {
@@ -1762,25 +1886,57 @@ class TaskMenuModal extends Modal {
 		handleEl.draggable = true;
 		li.appendChild(handleEl);
 
-		const textInput = document.createElement('input');
-		textInput.type = 'text';
+		// Phase 4: an auto-growing `<textarea>`, not `<input type="text">`
+		// -- an `input` cannot hold a newline at all, and a task's own
+		// Shift+Enter line break needs one. Plain Enter is suppressed
+		// (textarea's default is to insert a newline); Shift+Enter is
+		// left alone, so the browser's own default textarea behavior
+		// inserts the break and the existing `input` listener below picks
+		// it up like any other edit.
+		const textInput = document.createElement('textarea');
+		textInput.rows = 1;
 		textInput.className = 'work-tm-text-input work-tm-row-text';
 		textInput.value = item.text;
 		textInput.addEventListener('input', () => {
 			item.text = textInput.value;
 			this.plugin.scheduleSave();
+			autoGrowTextarea(textInput);
 		});
 		textInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter' && !e.shiftKey) {
+				// Plain Enter never creates a second item and never
+				// inserts a newline either -- Shift+Enter is the only way
+				// to grow this task's text onto a second line.
+				e.preventDefault();
+				return;
+			}
 			if (e.key === 'Tab') {
 				e.preventDefault();
 				const prevIndent = index > 0 ? items[index - 1].indent : 0;
-				if (e.shiftKey) {
-					item.indent = Math.max(0, item.indent - 1);
-				} else {
-					item.indent = Math.min(item.indent + 1, prevIndent + 1);
-				}
+				const prevItemIndent = item.indent;
+				const nextItemIndent = e.shiftKey
+					? Math.max(0, item.indent - 1)
+					: Math.min(item.indent + 1, prevIndent + 1);
+				if (nextItemIndent === prevItemIndent) return;
+				item.indent = nextItemIndent;
 				li.style.paddingLeft = `${item.indent * 1.2}em`;
 				this.plugin.scheduleSave();
+				// Phase 4: patches `li.style.paddingLeft` directly rather
+				// than calling `this.render()`, on both undo and redo, so
+				// repeated Tab/Shift+Tab (or undoing them) never steals
+				// focus out of the textarea mid-type.
+				this.undoStack.push({
+					undo: () => {
+						item.indent = prevItemIndent;
+						li.style.paddingLeft = `${item.indent * 1.2}em`;
+						this.plugin.scheduleSave();
+					},
+					redo: () => {
+						item.indent = nextItemIndent;
+						li.style.paddingLeft = `${item.indent * 1.2}em`;
+						this.plugin.scheduleSave();
+					},
+				});
 			}
 		});
 		li.appendChild(textInput);
@@ -1817,21 +1973,28 @@ class TaskMenuModal extends Modal {
 		deleteBtn.addEventListener('click', () => {
 			const start = items.indexOf(item);
 			if (start === -1) return;
-			const end = chunkRange(items, start);
-			const chunk = items.splice(start, end - start);
-			// A deleted task should not keep lighting a heatmap day it no
-			// longer exists to justify. `removeCompletion` runs for every
-			// item in the chunk (it no-ops when an item was never checked),
-			// and the heatmap is notified once — `notifyCompletionChange`
-			// coalesces onto a single animation frame regardless, so one
-			// call after the loop matches that existing batching idiom.
-			let removedTs = null;
-			for (const sub of chunk) {
-				const ts = this.plugin.removeCompletion(sub);
-				if (ts != null) removedTs = ts;
-			}
-			this.plugin.scheduleSave();
-			if (removedTs != null) this.plugin.notifyCompletionChange(removedTs);
+			const { chunk, removedCompletions } = this.deleteChunkAt(items, start);
+			// Phase 4: undo re-inserts the exact same item objects at the
+			// same index and replays their removed completion events
+			// (restoring the heatmap state Phase 3's row-delete cleared);
+			// redo just runs the same delete again at that index.
+			this.undoStack.push({
+				undo: () => {
+					items.splice(start, 0, ...chunk);
+					for (const rc of removedCompletions) {
+						this.plugin.data.completions.push({ ts: rc.ts, tagId: rc.tagId, itemId: rc.itemId });
+					}
+					this.plugin.scheduleSave();
+					if (removedCompletions.length) {
+						this.plugin.notifyCompletionChange(removedCompletions[removedCompletions.length - 1].ts);
+					}
+					this.render();
+				},
+				redo: () => {
+					this.deleteChunkAt(items, start);
+					this.render();
+				},
+			});
 			this.renderDayList(listEl, items);
 		});
 		li.appendChild(deleteBtn);
@@ -1884,7 +2047,7 @@ class TaskMenuModal extends Modal {
 				const rawIndex = Array.from(listEl.children).indexOf(targetLi);
 				targetIndex = before ? rawIndex : rawIndex + 1;
 			}
-			moveChunk(sourceItems, startIndex, endIndex, items, targetIndex);
+			const { insertAt } = moveChunk(sourceItems, startIndex, endIndex, items, targetIndex);
 			this.plugin.scheduleSave();
 			this.clearDropIndicator();
 			this.dragState = null;
@@ -1894,7 +2057,36 @@ class TaskMenuModal extends Modal {
 				const sourceEntry = this.dayListRegistry.find((entry) => entry.items === sourceItems);
 				if (sourceEntry) this.renderDayList(sourceEntry.listEl, sourceItems);
 			}
+			// Phase 4: undo moves the chunk straight back to its exact
+			// original position (`startIndex` in `sourceItems`); redo
+			// replays the same move from wherever undo just put it back.
+			// Both closures re-render through `refreshDayList`, which
+			// looks the current <ul> up fresh by array identity rather
+			// than closing over today's `listEl` — a full `render()` from
+			// some other undo entry in between (add/delete) rebuilds
+			// every day's <ul> from scratch, which would otherwise leave
+			// this closure patching a detached element.
+			const movedItems = items;
+			const chunkLength = endIndex - startIndex;
+			this.undoStack.push({
+				undo: () => {
+					moveChunk(movedItems, insertAt, insertAt + chunkLength, sourceItems, startIndex);
+					this.refreshDayList(movedItems);
+					if (sourceItems !== movedItems) this.refreshDayList(sourceItems);
+				},
+				redo: () => {
+					moveChunk(sourceItems, startIndex, startIndex + chunkLength, movedItems, insertAt);
+					this.refreshDayList(movedItems);
+					if (sourceItems !== movedItems) this.refreshDayList(sourceItems);
+				},
+			});
 		});
+	}
+
+	/** Re-renders whichever day's `<ul>` currently backs `itemsArr`, looked up fresh in `dayListRegistry` rather than through a possibly-stale captured `listEl` — a full `render()` rebuilds every day's list element, which would otherwise leave an older undo/redo closure patching a detached node. A no-op if `itemsArr` is no longer registered (the day it belonged to was itself restructured). */
+	refreshDayList(itemsArr) {
+		const entry = this.dayListRegistry.find((e) => e.items === itemsArr);
+		if (entry) this.renderDayList(entry.listEl, itemsArr);
 	}
 
 	showDropIndicator(li, before) {
@@ -3699,6 +3891,8 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 
 		this.renderWeekLayoutSetting(containerEl);
 
+		this.renderDefaultTaskTypeSetting(containerEl);
+
 		this.renderNewNoteFolderSetting(containerEl);
 
 		this.sameNoteWarningEl = containerEl.createDiv();
@@ -3748,6 +3942,23 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 				dropdown.onChange(async (value) => {
 					const applied = await this.plugin.changeWeekLayout(value);
 					if (!applied) dropdown.setValue(settings.weekLayout || 'mon-fri');
+				});
+			});
+	}
+
+	/** Phase 4: which type Add Task preselects. `AddTaskModal` reads `settings.defaultTaskType` directly each time it opens, so this dropdown is the only place that value is set. */
+	renderDefaultTaskTypeSetting(containerEl) {
+		const settings = this.plugin.data.settings;
+		new Setting(containerEl)
+			.setName('Default task type')
+			.setDesc('Which type Add Task preselects.')
+			.addDropdown((dropdown) => {
+				dropdown.addOption('main', 'Main task (bullet)');
+				dropdown.addOption('sub', 'Subtask (checkbox)');
+				dropdown.setValue(settings.defaultTaskType || 'main');
+				dropdown.onChange((value) => {
+					settings.defaultTaskType = value;
+					this.plugin.scheduleSave();
 				});
 			});
 	}
