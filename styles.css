@@ -449,6 +449,14 @@ textarea.work-tm-row-text {
 	color: var(--text-muted);
 }
 
+/* An inert width-reserver, not a control -- see `buildTaskRow`. It carries
+   `.work-tm-desc-toggle-btn`'s own classes so its box always matches that
+   button's, and is hidden rather than left out so the description textarea
+   ends exactly where the tag select above it does. */
+.work-tm-desc-spacer {
+	visibility: hidden;
+}
+
 .work-btn.is-disabled,
 .work-btn:disabled {
 	opacity: 0.45;

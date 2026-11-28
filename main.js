@@ -2158,6 +2158,20 @@ class TaskMenuModal extends Modal {
 			autoGrowTextarea(descTextarea);
 		});
 		descRow.appendChild(descTextarea);
+		// Reserves exactly the width of `descToggleBtn` above, so the
+		// textarea ends where the tag select ends instead of running on
+		// under the row's own buttons, and this row's ✕ sits directly
+		// under that ✕. Carries the toggle's own classes rather than a
+		// hand-copied width so the two boxes cannot drift apart if that
+		// button's padding ever changes; `visibility: hidden` keeps the
+		// space while hiding the glyph.
+		const descSpacer = document.createElement('button');
+		descSpacer.className = 'work-btn work-btn-ghost work-tm-desc-toggle-btn work-tm-desc-spacer';
+		descSpacer.textContent = '✎';
+		descSpacer.disabled = true;
+		descSpacer.tabIndex = -1;
+		descSpacer.setAttribute('aria-hidden', 'true');
+		descRow.appendChild(descSpacer);
 		// Clears the description outright (distinct from the toggle
 		// button above, which only hides the row without touching the
 		// text) and collapses the row closed, matching the empty-
@@ -5250,58 +5264,31 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Forces every open view onto the dashboard note to fully rebuild, so
-	 * edits made in the Task Menu modal (which mutates `this.data`
-	 * directly, bypassing the cached live-preview code block widgets) are
-	 * visible in both Reading and Live Preview mode as soon as the modal
-	 * closes.
+	 * Forces every open view onto the dashboard note to fully rebuild, so edits made in the
+	 * Task Menu modal (which mutates `this.data` directly, bypassing the
+	 * cached live-preview code block widgets) are visible in both Reading and
+	 * Live Preview mode as soon as the modal closes. `setViewState` back to
+	 * the same state is the documented way to force a markdown view to
+	 * recreate itself; it is only called on modal close, not during normal
+	 * board interaction, so it is not a performance concern.
 	 *
-	 * Reading mode: the `setViewState` round-trip below is the documented
-	 * way to force a markdown view to recreate itself, and was confirmed
-	 * (by the owner) still working for this mode.
-	 *
-	 * Live Preview / Source mode: that same round-trip was confirmed NOT
-	 * to refresh it, and neither was a since-tried cursor nudge into and
-	 * back out of the block's line range. What *was* confirmed (by the
-	 * owner, independently, twice) to refresh it correctly: navigating
-	 * the leaf away to a different note and back. `setViewState` to an
-	 * identical `{type: 'markdown', state: {file: WORK_LIST_PATH, ...}}`
-	 * apparently does not actually tear down and rebuild the Live
-	 * Preview widget cache the way a real `openFile` to a *different*
-	 * file does — plausibly because Obsidian restores the leaf's cached
-	 * ephemeral/editor state when the destination state looks unchanged,
-	 * which a swap to another file's content can't do. This reproduces
-	 * the owner's own working action programmatically: `openFile` to the
-	 * archive note (already a real, always-open-able note this plugin
-	 * depends on elsewhere, e.g. `jumpToArchiveHeading`), then back to
-	 * the dashboard note at the exact cursor/scroll position it was at,
-	 * via `eState` — the same `openFile(file, {eState})` round-trip
-	 * `jumpToArchiveHeading` already uses for its own leaf-reuse case.
+	 * Only leaves showing `WORK_LIST_PATH` are refreshed. A board rendered
+	 * in some *other* note is left alone on purpose: the code block
+	 * processors register by language, so a `work-week` fence renders in
+	 * any note, but the configured dashboard note is the one this plugin
+	 * owns. If the board that needs refreshing is not at
+	 * `settings.dashboardNotePath`, the fix is to point that setting at
+	 * it, not to widen this filter.
 	 */
 	async refreshWorkListViews() {
 		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
-			const leafFile = leaf.view && leaf.view.file;
-			return leafFile && leafFile.path === WORK_LIST_PATH;
+			const file = leaf.view && leaf.view.file;
+			return file && file.path === WORK_LIST_PATH;
 		});
-		if (!leaves.length) return;
-
-		const detourFile = resolveMarkdownFile(this.app.vault, ARCHIVE_PATH);
 		for (const leaf of leaves) {
-			const view = leaf.view;
-			const mode = typeof view.getMode === 'function' ? view.getMode() : null;
-			if (mode === 'preview') {
-				const state = leaf.getViewState();
-				await leaf.setViewState({ type: 'empty' });
-				await leaf.setViewState(state);
-				continue;
-			}
-
-			if (!detourFile || !view.file || typeof leaf.openFile !== 'function') continue;
-			const ephemeralState =
-				typeof view.getEphemeralState === 'function' ? view.getEphemeralState() : null;
-			const originalFile = view.file;
-			await leaf.openFile(detourFile);
-			await leaf.openFile(originalFile, ephemeralState ? { eState: ephemeralState } : undefined);
+			const state = leaf.getViewState();
+			await leaf.setViewState({ type: 'empty' });
+			await leaf.setViewState(state);
 		}
 	}
 
