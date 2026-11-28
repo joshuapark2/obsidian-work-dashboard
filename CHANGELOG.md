@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 — 2026-11-28
+
+- Added a **week template library**: save either week as a reusable template, then search, sort, preview, rename, and delete templates in a new Template Menu. **Apply to This Week** / **Apply to Next Week** offer a three-way replace *including* or *excluding* today, never touch days earlier in the week, and are reversible in one Control+Z. One template can be set as the default, and Roll Week then builds each new Next Week from it instead of a blank week.
+- Added optional **task descriptions**, editable from the Task Menu row, from Add Task, or by clicking a task's text on the board to open the new **Task Details** view. Tasks carrying a description are marked on the board, and descriptions are written into the archive note alongside their task.
+- Added **undo and redo in the Task Menu** (Control+Z / Control+Shift+Z) covering structural changes — delete row, add task, drag-reorder, indent/outdent, and applying a template — while leaving text fields to their own native undo.
+- Added **multi-line task text**: Shift+Enter inserts a line break inside one task instead of creating a second task, keeping one checkbox and one heatmap event per task. The break is stored in the archive as an inline `<br>`, so archived weeks still re-import cleanly.
+- Added **tag identity rules**: names are capitalized consistently on creation, a duplicate name is refused rather than created twice, and re-creating a previously deleted tag restores it with its original id so its heatmap history reconnects.
+- Added a **default task type** setting, so Add Task preselects Main task or Subtask to match how you work.
+- Added a shared **confirm dialog** behind tag delete and template delete, cancellable by button, Esc, or clicking outside.
+- Fixed **Close Dropdown** folding month headings along with week headings in the archive navigator; it now folds week headings only.
+- Fixed **deleting a task leaving its completion events behind**, which kept lighting heatmap days for tasks that no longer existed. Deleting a row now clears its own events, and undoing that delete puts them back. Weeks already archived by Roll Week are untouched — that history is kept by design.
+- Fixed the Task Menu **losing the reader's scroll position** every time it closed; week boards now redraw in place.
+- Board fences are now **inert outside the note their role is configured to use**, showing a placeholder that names the configured note instead of a second live board.
+- `schemaVersion` bumped to 7 (`templates` plus the `defaultTaskType` and `defaultTemplateId` settings keys, and an optional per-item `description`; an older file migrates automatically through the existing default-merge).
+
 ## 0.3.1 — 2026-11-26
 
 - No functional change. Appends a version marker to the Starting Point setting's description, as the trivial visible change for the Phase 13 BRAT update round-trip check.

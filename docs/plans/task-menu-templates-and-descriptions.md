@@ -287,8 +287,8 @@ Three to four phases per session. Each session starts by reading the plan file a
 - Session A: Phases 0-3 — reconcile, shared primitives, both bug fixes *(complete)*
 - Session B: Phases 4-6 — keyboard, tag identity, descriptions *(complete, with eleven unplanned follow-up commits; all are recorded in the Deviations section above, and the two that constrain later work are the `Scope`-not-DOM-listener rule for modal hotkeys and the in-place widget rerender replacing `setViewState`)*
 - Session B.1: reconciliation — line references refreshed into the Symbol map, the Two modals justification rewritten, six deviation entries backfilled, the cross-plan file added to the allowlist, the Save as Template placement settled, and the two archive serializer paths covered by an isolation harness *(complete)*
-- Session C: Phases 7-9 — detail view, template data, template menu *(complete; three phase commits, `6d7e814` / `ac59686` / `f3e28b9`, no deviations)*
-- Session D: Phases 10-11 — apply and release
+- Session C: Phases 7-9 — detail view, template data, template menu *(complete; three phase commits, `6d7e814` / `ac59686` / `f3e28b9`, no deviations, plus three owner-reported layout fixes and the rename addition recorded above)*
+- Session D: Phases 10-11 — apply and release *(code and docs complete; the release itself is the one step still open — see "Release status" below)*
 
 **Starting Session D cold.** Read this file first, then confirm three things before touching code: the repo's working tree is clean; the Symbol map's line numbers still resolve (`rg -n 'TemplateMenuModal|refreshWorkListViews|class ConfirmModal|class UndoStack' main.js`); and the two outstanding owner verifications below are either done or knowingly deferred. Nothing else from Sessions A, B, or C is needed.
 
@@ -297,6 +297,18 @@ Three to four phases per session. Each session starts by reading the plan file a
 ## Resolved open items
 
 - **Save as Template placement — settled Nov 28, 2026.** A right-aligned `[Save as Template] [Template Menu]` pair on **each** week section header in `renderWeekSection` (line 1858). Each Save as Template saves the week it sits on, which removes any "which week am I saving" ambiguity. Owner-confirmed; do not re-decide at Phase 8.
+
+## Release status
+
+Phase 11's docs are done and the version is bumped — `manifest.json` and `versions.json` both read `0.4.0`, with README sections for descriptions, Task Details, the keyboard behavior, tag identity, and the template library, plus a `0.4.0` CHANGELOG entry. **Three things the phase names are deliberately still open, because each needs an explicit go-ahead the plan requires and none is reversible by itself:**
+
+1. **`git push`.** The protocol forbids a push unless asked. The branch is ahead of `origin/main` by every commit in this plan.
+2. **Tag and GitHub release `0.4.0`.** Phase 11 says "tag and release with an explicit go-ahead."
+3. **Applying the build to `JP-Work-Vault` and `JP-Art-Vault`.** Per the BRAT design decision, both real vaults are `"version": "latest"`, so they must receive `0.4.0` through a normal BRAT update *after* the release exists — not by hand-copying a build that an update check could then overwrite.
+
+A fourth, separate item: `JP-Work-Vault`'s `data.json` gains `templates`, the two new settings keys, and per-item `description` the first time `0.4.0` runs there. The plan's Shape of the change puts that on its own commit in the vault repo (`chore(data): snapshot work dashboard data`), never inside a phase commit here.
+
+**Owner-confirmed as of Nov 28, 2026:** Phase 7 in full; Phases 8 and 9's core features, with three layout defects and one addition reported and fixed afterwards (all recorded in Deviations). **Verified by isolation harness only:** Phase 10's apply/undo (54 checks) and Phases 4/6's archive serializer paths (28 checks). **Not yet verified by anyone:** Phase 10's live behavior — Control+Z reversing an apply from inside the Task Menu, Esc/outside-click leaving a week untouched, and a real Roll Week building Next Week from the chosen template — plus the two carried-forward checks below.
 
 ## Outstanding owner verification
 

@@ -14,7 +14,22 @@ A Sunday-start month calendar rendered right inside a note. Click any day to add
 
 A This Week / Next Week board with real checkboxes, drag-and-drop between days, tags with their own colors, and a Task Menu for quickly adding or moving items. Roll Week archives the finished week and advances both boards by one. The board supports three layouts — Monday-Friday, Sunday-Saturday, or Monday-Sunday — chosen in Settings.
 
+Inside the Task Menu, **Control+Z** (**Command+Z** on macOS) undoes structural changes — a deleted row, an added task, a drag-reorder, an indent — and Control+Shift+Z redoes them. **Shift+Enter** in a task's title puts a line break inside that one task rather than creating a second one, so a task can read over two lines and still carry a single checkbox. Tag names are capitalized consistently on creation, a duplicate name is refused instead of silently created twice, and re-creating a tag you previously deleted restores it along with its heatmap history.
+
 <!-- screenshot: docs/screenshots/board.png -->
+
+### Task descriptions
+
+Any task can carry an optional description — longer context that shouldn't crowd the task's own line. Add one from the Task Menu row's ✎ button or from Add Task, or **click a task's text on the board** to open Task Details, where the description is editable and the title and tag are shown read-only. Tasks that have a description are marked on the board with a 📝 glyph. Descriptions travel into the archive note alongside their task when you Roll Week.
+
+### Week templates
+
+Save either week as a reusable template and apply it later, so a recurring week doesn't have to be retyped.
+
+- **Save as Template** on a week section header in the Task Menu saves that week — every day, task, tag, indent level, and description.
+- **Template Menu**, next to it, lists your templates with search and three sort orders (alphabetical, date created, recently chosen), shows a full preview of the selected one laid out exactly as it will apply, and lets you rename or delete it.
+- **Apply to This Week** / **Apply to Next Week** ask whether to replace **including today** or **excluding today**. Days earlier in the week are never replaced either way, and Control+Z in the Task Menu reverses a whole apply in one step.
+- **Choose Template** marks one template as your default, and Roll Week then builds each new Next Week from it instead of a blank week. Clicking **Current Template** clears that again.
 
 ### Tag-completion heatmap
 
