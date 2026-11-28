@@ -1997,7 +1997,15 @@ class TaskMenuModal extends Modal {
 		// row, not just the flex line), while giving the description
 		// textarea its own full-width line underneath.
 		const rowMain = document.createElement('div');
-		rowMain.className = 'work-tm-row-main';
+		// Named `work-tm-row-head`, not `work-tm-row-main` -- the `<li>`
+		// itself already carries `work-tm-row-${item.type}`, so a Main
+		// task's `<li>` would otherwise ALSO match a `.work-tm-row-main`
+		// selector meant only for this inner wrapper, turning the whole
+		// `<li>` into a flex row (via that selector's `display: flex`)
+		// and cramming this line and `descRow` side-by-side instead of
+		// stacked. Subtasks (`work-tm-row-sub` on the `<li>`) never hit
+		// this collision, which is why only Main tasks showed it.
+		rowMain.className = 'work-tm-row-head';
 		li.appendChild(rowMain);
 
 		const handleEl = document.createElement('span');

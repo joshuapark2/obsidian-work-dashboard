@@ -333,12 +333,19 @@
 
 /*
  * Phase 6: `.work-tm-row` (the `<li>`) is a block container for two
- * stacked parts -- `.work-tm-row-main` (the original flex line: drag
+ * stacked parts -- `.work-tm-row-head` (the original flex line: drag
  * handle, title, tag, description toggle, delete) and the optional
  * `.work-tm-row-description` line below it. The drop-indicator borders
  * stay on the `<li>` itself so they still bracket the whole row,
  * description included, exactly as they bracketed the single flex line
  * before this split.
+ *
+ * `.work-tm-row-head` is deliberately not named `.work-tm-row-main` --
+ * the `<li>` itself already carries `work-tm-row-${item.type}` (see
+ * `buildTaskRow`), so a Main task's `<li>` would otherwise ALSO match a
+ * `.work-tm-row-main` selector meant only for the inner wrapper,
+ * `display: flex`-ing the whole `<li>` and cramming this line and
+ * `.work-tm-row-description` side-by-side instead of stacked.
  */
 .work-tm-row {
 	display: block;
@@ -359,7 +366,7 @@
 	border-bottom-color: var(--interactive-accent);
 }
 
-.work-tm-row-main {
+.work-tm-row-head {
 	display: flex;
 	align-items: center;
 	gap: 0.3em;
@@ -410,15 +417,17 @@ textarea.work-tm-row-text {
 	color: var(--text-muted);
 }
 
-/* Phase 6: the description line below `.work-tm-row-main`, indented to
+/* Phase 6: the description line below `.work-tm-row-head`, indented to
    roughly align under the title rather than the drag handle. Shown/hidden
    by `descToggleBtn`'s inline `style.display` in JS, not by a CSS class --
    the per-row open/closed state lives in a closure variable, matching how
    this file's other per-row toggles (e.g. the drag drop-indicator) already
-   work. */
+   work. `align-items: center`, not `flex-start`, so the delete button
+   vertically centers against the textarea the same way `.work-tm-row-head`
+   centers its own delete button against the tag select. */
 .work-tm-row-description {
 	display: flex;
-	align-items: flex-start;
+	align-items: center;
 	gap: 0.3em;
 	margin: 0.25em 0 0.1em 1.6em;
 }
