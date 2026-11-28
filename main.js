@@ -5394,27 +5394,49 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Forces every open markdown view to fully rebuild, the same
-	 * `setViewState` round-trip `refreshWorkListViews` uses, but
-	 * unfiltered by path. Every fence's own gate — `dashboardFileReady()`
-	 * or `archiveFileReady()` — is re-evaluated only when Obsidian
-	 * actually re-invokes the code-block processor, which a plain settings
-	 * write does not trigger on its own. Called after every settings path
-	 * commit so a currently-open dashboard or archive note updates to or
-	 * from the empty state live, with no app reload and no need to switch
-	 * away from the note and back (see Phase 2's "render without a
-	 * reload" verification). `refreshWorkListViews` stays scoped to
-	 * `WORK_LIST_PATH` for its own narrower Task Menu use; this is
-	 * deliberately broader because a path edit can affect a leaf showing
-	 * either the old or the new path, or a leaf with no file match at all
-	 * if the edit just made a fence valid for the first time.
+	 * Rebuilds the open views that currently display something this
+	 * plugin rendered, by round-tripping each through
+	 * `setViewState({type: 'empty'})` and back.
+	 *
+	 * Unlike `refreshWorkListViews`, this cannot redraw widgets in place.
+	 * What has to change here is which *branch* each fence takes —
+	 * `dashboardFileReady()`, `fenceIsOnRoleNote()`, the Starting Point
+	 * gate — and those are evaluated only when Obsidian re-invokes the
+	 * code block processor, which a settings write does not trigger on
+	 * its own. A fence currently showing a placeholder has no widget
+	 * registered to redraw at all, so re-running the processor is the
+	 * only thing that can turn it back into a live board. Called after
+	 * every settings path commit, so an open note updates to or from the
+	 * empty state live, with no app reload (see Phase 2's "render without
+	 * a reload" verification).
+	 *
+	 * Two things keep that from costing more than it needs to:
+	 *
+	 * It is scoped by what is *rendered*, not by path. Every renderer
+	 * here — live widget and placeholder alike — emits a `.work-dashboard`
+	 * element, so that class is an exact, synchronous test for "this view
+	 * is showing something whose branch could change". Path alone is the
+	 * wrong test: the placeholder text names the configured note, so a
+	 * path edit restates every fence in the vault, not just the two notes
+	 * being pointed at. A note with no `work-*` fence is now skipped
+	 * rather than torn down and rebuilt for nothing. A fence Obsidian has
+	 * not rendered yet (scrolled out of view in a long note) has no
+	 * element and is skipped correctly — it reads the current gates
+	 * whenever it does render.
+	 *
+	 * Scroll and cursor are carried across the round trip through
+	 * `setViewState`'s own `eState` argument, so a settings commit no
+	 * longer dumps the reader at the top of the note.
 	 */
 	async refreshAllMarkdownViews() {
-		const leaves = this.app.workspace.getLeavesOfType('markdown');
+		const leaves = this.app.workspace
+			.getLeavesOfType('markdown')
+			.filter((leaf) => leaf.view && leaf.view.contentEl && leaf.view.contentEl.querySelector('.work-dashboard'));
 		for (const leaf of leaves) {
 			const state = leaf.getViewState();
+			const eState = typeof leaf.view.getEphemeralState === 'function' ? leaf.view.getEphemeralState() : null;
 			await leaf.setViewState({ type: 'empty' });
-			await leaf.setViewState(state);
+			await leaf.setViewState(state, eState || undefined);
 		}
 	}
 
@@ -5658,12 +5680,11 @@ module.exports = class WorkDashboard extends Plugin {
 	 * Views are refreshed only when a re-read actually contradicted that
 	 * optimistic default. On the normal startup — both notes complete, so
 	 * the default was already right — nothing is refreshed at all, which
-	 * matters because `refreshAllMarkdownViews` round-trips *every* open
-	 * markdown leaf through `setViewState`, including leaves showing notes
-	 * that have nothing to do with this plugin: it re-runs every code
-	 * block processor and resets each view's scroll and cursor. That is
-	 * the correct price for a path that really did turn out incomplete,
-	 * and pure cost otherwise.
+	 * still matters even though `refreshAllMarkdownViews` now both skips
+	 * views showing nothing this plugin rendered and preserves scroll and
+	 * cursor: for the views it does keep, it re-runs every code block
+	 * processor in them. That is the correct price for a path that really
+	 * did turn out incomplete, and pure cost otherwise.
 	 */
 	async refreshConfiguredFenceCompleteness() {
 		const settings = this.data.settings || {};
