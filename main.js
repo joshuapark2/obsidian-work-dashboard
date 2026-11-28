@@ -2160,18 +2160,21 @@ function isArchiveTitleHeading(line) {
 }
 
 /**
- * Obsidian FoldInfo for every heading of level 2+ in an archive note.
- * `from`/`to` are 0-based inclusive document line numbers, matching
- * `MarkdownPreviewView.applyFoldInfo`. Level 1 is omitted on purpose
- * (see `isArchiveTitleHeading`). Headings with no body (`to === from`)
- * are omitted because there is nothing to fold.
+ * Obsidian FoldInfo for every level-3 (`### Week ...`) heading in an
+ * archive note. `from`/`to` are 0-based inclusive document line numbers,
+ * matching `MarkdownPreviewView.applyFoldInfo`. Levels 1 and 2 are
+ * omitted on purpose: level 1 is the note's own title (see
+ * `isArchiveTitleHeading`), and level 2 is `## <Month>`, which Close
+ * Dropdown leaves expanded so a month's weeks collapse without the month
+ * itself disappearing. Headings with no body (`to === from`) are omitted
+ * because there is nothing to fold.
  */
 function archiveHeadingFoldInfo(text) {
 	const lines = typeof text === 'string' ? text.split('\n') : [];
 	const folds = [];
 	for (let i = 0; i < lines.length; i++) {
 		const match = lines[i].match(ATX_HEADING_RE);
-		if (!match || match[1].length < 2) continue;
+		if (!match || match[1].length !== 3) continue;
 		const level = match[1].length;
 		let to = lines.length - 1;
 		for (let j = i + 1; j < lines.length; j++) {
@@ -2187,22 +2190,22 @@ function archiveHeadingFoldInfo(text) {
 }
 
 /**
- * Clicks the collapse chevron on every still-open h2–h6 in `root`.
- * Live Preview uses `.HyperMD-header-N .collapse-indicator`; Reading
- * view uses `hN .heading-collapse-indicator`. Returns how many icons
- * were clicked. Bottom-to-top so a parent heading is not collapsed
- * before its children have been folded.
+ * Clicks the collapse chevron on every still-open h3–h6 in `root`. `h2`
+ * is deliberately excluded so `## <Month>` stays open — only weeks and
+ * anything nested under them fold. Live Preview uses
+ * `.HyperMD-header-N .collapse-indicator`; Reading view uses
+ * `hN .heading-collapse-indicator`. Returns how many icons were clicked.
+ * Bottom-to-top so a parent heading is not collapsed before its children
+ * have been folded.
  */
 function clickOpenHeadingFolds(root) {
 	if (!root || typeof root.querySelectorAll !== 'function') return 0;
 	const icons = root.querySelectorAll(
 		[
-			'h2 .heading-collapse-indicator',
 			'h3 .heading-collapse-indicator',
 			'h4 .heading-collapse-indicator',
 			'h5 .heading-collapse-indicator',
 			'h6 .heading-collapse-indicator',
-			'.HyperMD-header-2 .collapse-indicator',
 			'.HyperMD-header-3 .collapse-indicator',
 			'.HyperMD-header-4 .collapse-indicator',
 			'.HyperMD-header-5 .collapse-indicator',
@@ -5608,7 +5611,7 @@ module.exports = class WorkDashboard extends Plugin {
 		const closeDropdownBtn = leftGroup.createEl('button', {
 			cls: 'work-btn work-btn-ghost',
 			text: 'Close Dropdown',
-			attr: { title: 'Fold every month and week heading, leaving the note title and this navigator open' },
+			attr: { title: 'Fold every Week heading, leaving months, the note title, and this navigator open' },
 		});
 		closeDropdownBtn.addEventListener('click', () => this.closeAllArchiveDropdowns());
 
@@ -5699,10 +5702,11 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Folds every `## <Month>` and `### Week ...` heading for the
-	 * navigator's "Close Dropdown" button, leaving `# Todo Archive History`
-	 * (and any `# <year>` rollover) expanded so this navigator stays
-	 * visible. Walks every markdown leaf showing the archive note — not
+	 * Folds every `### Week ...` heading for the navigator's "Close
+	 * Dropdown" button, leaving `## <Month>` and `# Todo Archive History`
+	 * (and any `# <year>` rollover) expanded so months stay navigable and
+	 * this navigator stays visible. Walks every markdown leaf showing the
+	 * archive note — not
 	 * just `find()`'s first match — because a duplicate tab of the same
 	 * file is a real layout and folding the hidden one looks like the
 	 * button did nothing.
@@ -5731,8 +5735,9 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Folds level-2+ headings in one archive markdown view. Reading view
-	 * uses preview `applyFoldInfo` with `archiveHeadingFoldInfo`. Editing
+	 * Folds level-3 (`### Week ...`) headings in one archive markdown
+	 * view, leaving `## <Month>` expanded. Reading view uses preview
+	 * `applyFoldInfo` with `archiveHeadingFoldInfo`. Editing
 	 * (Live Preview and Source) focuses the leaf — a fence-widget click
 	 * never does — then `toggleFold`s each foldable heading from the
 	 * bottom of the note so a parent is not collapsed before its children.
