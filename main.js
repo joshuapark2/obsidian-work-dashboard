@@ -382,6 +382,38 @@ function applyTagSelectColor(selectEl, tag) {
 }
 
 /**
+ * Phase 5: normalizes a proposed tag name by uppercasing the first letter
+ * of each whitespace-separated word and leaving the rest of that word as
+ * typed — "leetcode" becomes "Leetcode"; "LeetCode" stays "LeetCode".
+ * Applied only where a tag name is created or restored (see
+ * `WorkDashboardPlugin#createOrRestoreTag`); an already-saved tag's name
+ * is never rewritten by this.
+ */
+function normalizeTagName(name) {
+	return (name || '')
+		.split(' ')
+		.map((word) => (word.length ? word[0].toUpperCase() + word.slice(1) : word))
+		.join(' ');
+}
+
+/**
+ * Phase 5: case-insensitive tag lookup across both the active `tags` list
+ * and the `retiredTags` archive (deleted tags, kept only so their
+ * historical completion events still resolve to a name and color — see
+ * `WorkDashboardPlugin#deleteTag`). Returns `{ tag, source: 'active' |
+ * 'retired' }`, or `null` if no tag with that name exists in either list.
+ */
+function findTagByName(data, name) {
+	const lower = (name || '').trim().toLowerCase();
+	if (!lower) return null;
+	const active = (data.tags || []).find((t) => t.name.toLowerCase() === lower);
+	if (active) return { tag: active, source: 'active' };
+	const retired = (data.retiredTags || []).find((t) => t.name.toLowerCase() === lower);
+	if (retired) return { tag: retired, source: 'retired' };
+	return null;
+}
+
+/**
  * Builds "MM.DD - MM.DD (Week N/D)[ - note]" from a week's monday+note, no
  * leading dash. Both ends of the range come from `weekSpan(week)`, so the
  * label always names the same first and last day the board shows. Week
@@ -1521,9 +1553,11 @@ class AddTaskModal extends Modal {
 		tagSelect.addEventListener('change', () => {
 			if (tagSelect.value === '__create__') {
 				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
-					const tag = { id: nextId('t'), name, color };
-					this.plugin.data.tags.push(tag);
-					this.plugin.scheduleSave();
+					const tag = this.plugin.createOrRestoreTag(name, color);
+					if (!tag) {
+						tagSelect.value = this.selectedTagId || '';
+						return;
+					}
 					this.selectedTagId = tag.id;
 					refreshTagSelect();
 				}).open();
@@ -1948,9 +1982,11 @@ class TaskMenuModal extends Modal {
 		tagSelect.addEventListener('change', () => {
 			if (tagSelect.value === '__create__') {
 				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
-					const tag = { id: nextId('t'), name, color };
-					this.plugin.data.tags.push(tag);
-					this.plugin.scheduleSave();
+					const tag = this.plugin.createOrRestoreTag(name, color);
+					if (!tag) {
+						tagSelect.value = item.tagId || '';
+						return;
+					}
 					item.tagId = tag.id;
 					this.plugin.syncCompletionTag(item, item.tagId);
 					// Full rebuild so the new tag also appears in every other
@@ -4757,6 +4793,46 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 		console.log(`[work-dashboard]   duplicate item ids still present: ${dupes.size ? [...dupes].join(', ') : 'none'}`);
 		new Notice(`[work-dashboard] heatmap log dumped to console: ${completions.length} event(s), ${dupes.size} duplicate id(s)`);
+	}
+
+	/**
+	 * Phase 5: the single path every "+ Create Tag" flow (Add Task, the
+	 * Task Menu row) goes through. Normalizes the proposed name, then
+	 * looks it up case-insensitively across both `tags` and
+	 * `retiredTags`:
+	 *  - an active match is rejected with an error Notice and `null` —
+	 *    tag identity is case-insensitive, so "LeetCode" cannot coexist
+	 *    alongside "leetcode";
+	 *  - a retired match is restored under its *original* id, so every
+	 *    historical completion event that still points at that id
+	 *    reconnects to a visible tag again, reported with a restore
+	 *    Notice;
+	 *  - no match creates a brand-new tag with a fresh id.
+	 * Returns the resulting tag object, or `null` if rejected.
+	 */
+	createOrRestoreTag(rawName, color) {
+		const name = normalizeTagName((rawName || '').trim());
+		if (!name) {
+			new Notice('[work-dashboard] tag name cannot be empty');
+			return null;
+		}
+		const existing = findTagByName(this.data, name);
+		if (existing && existing.source === 'active') {
+			new Notice(`[work-dashboard] tag "${existing.tag.name}" already exists`);
+			return null;
+		}
+		if (existing && existing.source === 'retired') {
+			const tag = { id: existing.tag.id, name, color };
+			this.data.retiredTags = (this.data.retiredTags || []).filter((t) => t.id !== existing.tag.id);
+			this.data.tags.push(tag);
+			this.scheduleSave();
+			new Notice(`[work-dashboard] restored tag "${name}"`);
+			return tag;
+		}
+		const tag = { id: nextId('t'), name, color };
+		this.data.tags.push(tag);
+		this.scheduleSave();
+		return tag;
 	}
 
 	/** Removes a tag, snapshots it onto `retiredTags` first so historical completion events keep resolving to a name and color, and clears its id off every task in both in-flight weeks that referenced it. */
