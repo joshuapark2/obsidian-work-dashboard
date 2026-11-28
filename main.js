@@ -2021,6 +2021,85 @@ const WEEK_HEADING_RE = /^### (Week \d+ - \d{2}\.\d{2} - \d{2}\.\d{2}(?: - .+)?)
 const YEAR_HEADING_RE = /^# (\d{4})$/;
 const ANY_HEADING_RE = /^#{1,3} /;
 const CHECKBOX_RE = /^\s*- \[([ xX])\]/;
+const ATX_HEADING_RE = /^(#{1,6})\s/;
+
+/**
+ * True for the archive note's own title (`# Todo Archive History`) or a
+ * `# 2025` year rollover — level-1 headings only. Close Dropdown leaves
+ * these open so the `work-archive` navigator, which sits between the
+ * title and the first month, stays on screen.
+ */
+function isArchiveTitleHeading(line) {
+	const match = line.match(ATX_HEADING_RE);
+	return !!(match && match[1].length === 1);
+}
+
+/**
+ * Obsidian FoldInfo for every heading of level 2+ in an archive note.
+ * `from`/`to` are 0-based inclusive document line numbers, matching
+ * `MarkdownPreviewView.applyFoldInfo`. Level 1 is omitted on purpose
+ * (see `isArchiveTitleHeading`). Headings with no body (`to === from`)
+ * are omitted because there is nothing to fold.
+ */
+function archiveHeadingFoldInfo(text) {
+	const lines = typeof text === 'string' ? text.split('\n') : [];
+	const folds = [];
+	for (let i = 0; i < lines.length; i++) {
+		const match = lines[i].match(ATX_HEADING_RE);
+		if (!match || match[1].length < 2) continue;
+		const level = match[1].length;
+		let to = lines.length - 1;
+		for (let j = i + 1; j < lines.length; j++) {
+			const next = lines[j].match(ATX_HEADING_RE);
+			if (next && next[1].length <= level) {
+				to = j - 1;
+				break;
+			}
+		}
+		if (to > i) folds.push({ from: i, to });
+	}
+	return { folds, lines: lines.length };
+}
+
+/**
+ * Clicks the collapse chevron on every still-open h2–h6 in `root`.
+ * Live Preview uses `.HyperMD-header-N .collapse-indicator`; Reading
+ * view uses `hN .heading-collapse-indicator`. Returns how many icons
+ * were clicked. Bottom-to-top so a parent heading is not collapsed
+ * before its children have been folded.
+ */
+function clickOpenHeadingFolds(root) {
+	if (!root || typeof root.querySelectorAll !== 'function') return 0;
+	const icons = root.querySelectorAll(
+		[
+			'h2 .heading-collapse-indicator',
+			'h3 .heading-collapse-indicator',
+			'h4 .heading-collapse-indicator',
+			'h5 .heading-collapse-indicator',
+			'h6 .heading-collapse-indicator',
+			'.HyperMD-header-2 .collapse-indicator',
+			'.HyperMD-header-3 .collapse-indicator',
+			'.HyperMD-header-4 .collapse-indicator',
+			'.HyperMD-header-5 .collapse-indicator',
+			'.HyperMD-header-6 .collapse-indicator',
+		].join(', ')
+	);
+	let clicked = 0;
+	for (let i = icons.length - 1; i >= 0; i--) {
+		const icon = icons[i];
+		const heading = icon.parentElement;
+		const wrap = heading && heading.parentElement;
+		if (
+			(heading && heading.classList.contains('is-collapsed')) ||
+			(wrap && wrap.classList.contains('is-collapsed'))
+		) {
+			continue;
+		}
+		icon.click();
+		clicked++;
+	}
+	return clicked;
+}
 
 /**
  * Parses an archive note's full text into `{ months: [{ name, year, weeks: [{ heading, done, total }] }] }`.
@@ -5404,7 +5483,7 @@ module.exports = class WorkDashboard extends Plugin {
 		const closeDropdownBtn = leftGroup.createEl('button', {
 			cls: 'work-btn work-btn-ghost',
 			text: 'Close Dropdown',
-			attr: { title: 'Fold every Week heading, leaving months and other headers expanded' },
+			attr: { title: 'Fold every month and week heading, leaving the note title and this navigator open' },
 		});
 		closeDropdownBtn.addEventListener('click', () => this.closeAllArchiveDropdowns());
 
@@ -5495,31 +5574,80 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Folds every `### Week ...` heading down to just its heading line while
-	 * leaving `## <Month>` and the note's own `# Todo Archive History`
-	 * expanded, for the navigator's "Close Dropdown" button. Uses the public
-	 * `Editor.exec` command names (`unfoldAll` then `toggleFold` per week
-	 * line), not Obsidian's `editor:fold-all` command, since that folds
-	 * every heading level and the ask here is Weeks only.
+	 * Folds every `## <Month>` and `### Week ...` heading for the
+	 * navigator's "Close Dropdown" button, leaving `# Todo Archive History`
+	 * (and any `# <year>` rollover) expanded so this navigator stays
+	 * visible. Walks every markdown leaf showing the archive note — not
+	 * just `find()`'s first match — because a duplicate tab of the same
+	 * file is a real layout and folding the hidden one looks like the
+	 * button did nothing.
+	 *
+	 * A click inside the `work-archive` fence never focuses the editor
+	 * (same widget-click constraint `jumpToArchiveHeading` documents), so
+	 * the previous `unfoldAll` + `toggleFold` on `### ` lines only ran
+	 * against an unfocused cursor, often the fence itself. Reading view
+	 * also has no editor folds: it needs `applyFoldInfo` on the preview.
 	 */
 	closeAllArchiveDropdowns() {
-		const leaf = this.app.workspace
+		const leaves = this.app.workspace
 			.getLeavesOfType('markdown')
-			.find((l) => l.view && l.view.file && l.view.file.path === ARCHIVE_PATH);
-		const editor = leaf && leaf.view && leaf.view.editor;
-		if (!editor) {
-			new Notice('[work-dashboard] could not fold weeks: the archive note is not open in an editable view');
+			.filter((l) => l.view && l.view.file && l.view.file.path === ARCHIVE_PATH);
+		if (!leaves.length) {
+			new Notice('[work-dashboard] could not fold headings: the archive note is not open');
 			return;
 		}
+		let folded = false;
+		for (const leaf of leaves) {
+			if (this.foldArchiveHeadingsInView(leaf.view)) folded = true;
+		}
+		if (!folded) {
+			new Notice('[work-dashboard] could not fold headings: the archive note is not in a foldable view');
+		}
+	}
 
-		editor.exec('unfoldAll'); // deterministic starting point so toggleFold below always folds, never unfolds
-		const lines = editor.getValue().split('\n');
-		lines.forEach((line, i) => {
-			if (line.startsWith('### ')) {
-				editor.setCursor({ line: i, ch: 0 });
+	/**
+	 * Folds level-2+ headings in one archive markdown view. Reading view
+	 * uses preview `applyFoldInfo` with `archiveHeadingFoldInfo`. Editing
+	 * (Live Preview and Source) focuses the leaf — a fence-widget click
+	 * never does — then `toggleFold`s each foldable heading from the
+	 * bottom of the note so a parent is not collapsed before its children.
+	 * `foldAll` is not used: it would also collapse `# Todo Archive History`
+	 * and hide this navigator. Chevron clicks cover Live Preview's heading
+	 * UI when `Editor.exec` folds a different set than the chevrons.
+	 */
+	foldArchiveHeadingsInView(view) {
+		if (!view) return false;
+
+		if (typeof view.getMode === 'function' && view.getMode() === 'preview') {
+			const text = typeof view.getViewData === 'function' ? view.getViewData() : '';
+			const preview = view.previewMode;
+			if (preview && typeof preview.applyFoldInfo === 'function' && text) {
+				preview.applyFoldInfo(archiveHeadingFoldInfo(text));
+				return true;
+			}
+			return clickOpenHeadingFolds(view.contentEl) > 0;
+		}
+
+		const editor = view.editor;
+		if (editor && typeof editor.exec === 'function') {
+			if (view.leaf && this.app && this.app.workspace) {
+				this.app.workspace.revealLeaf(view.leaf);
+				if (typeof this.app.workspace.setActiveLeaf === 'function') {
+					this.app.workspace.setActiveLeaf(view.leaf, { focus: true });
+				}
+			}
+			if (typeof editor.focus === 'function') editor.focus();
+			editor.exec('unfoldAll');
+			const info = archiveHeadingFoldInfo(editor.getValue() || '');
+			for (let i = info.folds.length - 1; i >= 0; i--) {
+				editor.setCursor({ line: info.folds[i].from, ch: 0 });
 				editor.exec('toggleFold');
 			}
-		});
+			clickOpenHeadingFolds(view.contentEl);
+			return true;
+		}
+
+		return clickOpenHeadingFolds(view.contentEl) > 0;
 	}
 
 	/**
