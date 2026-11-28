@@ -1253,6 +1253,123 @@ function moveChunk(sourceItems, startIndex, endIndex, targetItems, targetIndex) 
 	return chunk;
 }
 
+/** Bound applied to `UndoStack` so a long Task Menu session cannot grow its history unbounded in memory. */
+const UNDO_STACK_MAX_ENTRIES = 50;
+
+/**
+ * Shared confirm dialog: a title, a body (plain text, or a callback that
+ * builds richer content like `StartingPointArchiveTrimModal`'s list),
+ * Cancel, and a confirm button whose label and destructive styling are
+ * both configurable. `extraButtons` (each `{ text, cls, onClick }`) covers
+ * a three-way choice like `ShortenWeekConfirmModal`'s "Discard and switch
+ * anyway". Resolves at most once: `onConfirm` fires only from the confirm
+ * button, and `onCancel` fires from the Cancel button, Esc, or a click
+ * outside — the same `resolved`-flag pattern the existing bespoke confirm
+ * modals already use — so every non-confirm path is a true no-op from the
+ * caller's point of view.
+ */
+class ConfirmModal extends Modal {
+	constructor(app, { title, body, confirmText = 'Confirm', cancelText = 'Cancel', destructive = false, extraButtons = [], onConfirm, onCancel }) {
+		super(app);
+		this.titleText = title;
+		this.body = body;
+		this.confirmText = confirmText;
+		this.cancelText = cancelText;
+		this.destructive = destructive;
+		this.extraButtons = extraButtons;
+		this.onConfirm = onConfirm;
+		this.onCancel = onCancel;
+		this.resolved = false;
+	}
+
+	onOpen() {
+		this.titleEl.setText(this.titleText);
+		const { contentEl } = this;
+
+		if (typeof this.body === 'function') {
+			this.body(contentEl);
+		} else if (this.body) {
+			contentEl.createEl('p', { text: this.body });
+		}
+
+		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: this.cancelText });
+		cancelBtn.addEventListener('click', () => {
+			this.resolved = true;
+			this.close();
+			if (this.onCancel) this.onCancel();
+		});
+		for (const extra of this.extraButtons) {
+			const btn = actions.createEl('button', { cls: extra.cls || 'work-btn', text: extra.text });
+			btn.addEventListener('click', () => {
+				this.resolved = true;
+				this.close();
+				extra.onClick();
+			});
+		}
+		const confirmBtn = actions.createEl('button', {
+			cls: `work-btn ${this.destructive ? 'work-btn-warning' : 'work-btn-primary'}`,
+			text: this.confirmText,
+		});
+		confirmBtn.addEventListener('click', () => {
+			this.resolved = true;
+			this.close();
+			this.onConfirm();
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+		if (!this.resolved && this.onCancel) this.onCancel();
+	}
+}
+
+/**
+ * Tiny linear undo/redo stack for the Task Menu's structural operations —
+ * delete row, add task, drag-reorder, indent/outdent, delete tag, apply
+ * template, wired in starting Phase 4. Each pushed entry is a pair of
+ * closures, `{ undo, redo }`, captured by the caller at the moment of the
+ * operation; the stack itself holds no knowledge of what changed, only
+ * where the cursor sits. `push` drops any redo history past the current
+ * point, matching standard editor undo semantics, and the history is
+ * capped at `UNDO_STACK_MAX_ENTRIES`.
+ */
+class UndoStack {
+	constructor() {
+		this.entries = [];
+		this.cursor = -1; // index of the last-applied entry; -1 means nothing to undo
+	}
+
+	push(entry) {
+		this.entries.splice(this.cursor + 1); // drop any redo history past this point
+		this.entries.push(entry);
+		if (this.entries.length > UNDO_STACK_MAX_ENTRIES) this.entries.shift();
+		this.cursor = this.entries.length - 1;
+	}
+
+	canUndo() {
+		return this.cursor >= 0;
+	}
+
+	canRedo() {
+		return this.cursor < this.entries.length - 1;
+	}
+
+	undo() {
+		if (!this.canUndo()) return false;
+		this.entries[this.cursor].undo();
+		this.cursor--;
+		return true;
+	}
+
+	redo() {
+		if (!this.canRedo()) return false;
+		this.cursor++;
+		this.entries[this.cursor].redo();
+		return true;
+	}
+}
+
 /**
  * Small modal for naming and coloring a new tag. Color presets are the
  * vault's own Highlightr palette plus any already-used tag colors, so new
@@ -1545,8 +1662,16 @@ class TaskMenuModal extends Modal {
 				attr: { title: `Delete tag "${tag.name}"` },
 			});
 			deleteBtn.addEventListener('click', () => {
-				this.plugin.deleteTag(tag.id);
-				this.render();
+				new ConfirmModal(this.app, {
+					title: 'Delete tag',
+					body: `Delete tag "${tag.name}"? It is removed from every task that currently uses it.`,
+					confirmText: 'Delete',
+					destructive: true,
+					onConfirm: () => {
+						this.plugin.deleteTag(tag.id);
+						this.render();
+					},
+				}).open();
 			});
 		}
 	}
