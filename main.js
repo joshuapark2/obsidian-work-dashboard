@@ -462,19 +462,31 @@ function serializeDayBlock(dayKey, items, tags) {
 		// Phase 11 follow-up: those lines no longer carry a `> ` prefix.
 		// Obsidian renders a `> ` line as a blockquote, accent bar down
 		// the left edge and all, which reads as a quotation rather than
-		// as part of the task. They are now indentation only, padded to
-		// start exactly under their item's own text: the item's tabs
-		// plus one space per character of the list marker in front of
-		// that text (`- ` for a Main task, `- [ ] ` for a subtask).
-		// Nothing is lost on import -- `ITEM_RE` requires `- `
-		// *immediately* after the tabs, so a line with spaces in
-		// between still cannot be read as a task (see
-		// `DESCRIPTION_RE`), and an indented line directly under a
-		// paragraph cannot open an indented code block either.
+		// as part of the task. They are now indentation only, padded by
+		// one space per character of the list marker in front of the
+		// item's own text (`- ` for a Main task, `- [ ] ` for a
+		// subtask).
+		//
+		// A subtask's description keeps the subtask's own tabs, so it
+		// lands exactly under that subtask's text. A Main task's takes
+		// one tab more than the Main task itself -- owner-chosen, after
+		// seeing both in a real archive note: a Main task's line is
+		// short and its description reads better set in at the depth
+		// its subtasks occupy than hanging just two spaces off the
+		// bullet.
+		//
+		// Nothing is lost on import under either depth -- `ITEM_RE`
+		// requires `- ` *immediately* after the tabs, so a line with
+		// spaces in between cannot be read as a task (see
+		// `DESCRIPTION_RE`, which matches on the spaces and attaches to
+		// the preceding item rather than counting tabs), and an
+		// indented line directly under a paragraph cannot open an
+		// indented code block either.
 		if (item.description) {
+			const descTabs = item.type === 'sub' ? tabs : `${tabs}\t`;
 			const descPad = ' '.repeat(prefix.length);
 			for (const descLine of item.description.split('\n')) {
-				lines.push(`${tabs}${descPad}${descLine}`);
+				lines.push(`${descTabs}${descPad}${descLine}`);
 			}
 		}
 	}
