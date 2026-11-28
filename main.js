@@ -455,16 +455,26 @@ function serializeDayBlock(dayKey, items, tags) {
 		const encodedText = (item.text || '').replace(/\n/g, '<br>');
 		lines.push(`${tabs}${prefix}${encodedText}${tagSuffix}`);
 		// Phase 6: an optional description rides along as one or more
-		// `\t+> ` continuation lines right after the item's own line.
-		// `ITEM_RE` requires `- ` after the tabs and `CHECKBOX_RE`
-		// requires `- [x]`, so a `> `-prefixed line matches neither -- it
-		// cannot be mistaken for a task or counted in the archive
-		// navigator's done/total. A multi-line description (the field is
-		// a textarea) becomes one continuation line per line, same tabs
-		// as the item.
+		// continuation lines right after the item's own line. A
+		// multi-line description (the field is a textarea) becomes one
+		// line per line.
+		//
+		// Phase 11 follow-up: those lines no longer carry a `> ` prefix.
+		// Obsidian renders a `> ` line as a blockquote, accent bar down
+		// the left edge and all, which reads as a quotation rather than
+		// as part of the task. They are now indentation only, padded to
+		// start exactly under their item's own text: the item's tabs
+		// plus one space per character of the list marker in front of
+		// that text (`- ` for a Main task, `- [ ] ` for a subtask).
+		// Nothing is lost on import -- `ITEM_RE` requires `- `
+		// *immediately* after the tabs, so a line with spaces in
+		// between still cannot be read as a task (see
+		// `DESCRIPTION_RE`), and an indented line directly under a
+		// paragraph cannot open an indented code block either.
 		if (item.description) {
+			const descPad = ' '.repeat(prefix.length);
 			for (const descLine of item.description.split('\n')) {
-				lines.push(`${tabs}> ${descLine}`);
+				lines.push(`${tabs}${descPad}${descLine}`);
 			}
 		}
 	}
@@ -487,10 +497,16 @@ function serializeWeek(week, tags) {
 const HEADER_RE = /^- (\d{2})\.(\d{2}) - (\d{2})\.(\d{2}) \(Week (\d+)\/(\d+)\)(?: - (.+))?$/;
 const DAY_MARKER_RE = /^\t- <mark style="background: (#[0-9A-Fa-f]{6});">(\w+)<\/mark>$/;
 const ITEM_RE = /^(\t+)- (?:\[([ xXoO])\] (.*)|(.*))$/;
-// Phase 6: a description continuation line, same tabs as the item it
-// belongs to, prefixed `> ` instead of `- `. Never confused with `ITEM_RE`
-// or `CHECKBOX_RE`, which both require a leading `- `.
-const DESCRIPTION_RE = /^(\t+)> (.*)$/;
+// Phase 6, reshaped in the Phase 11 follow-up: a description
+// continuation line is the item's own tabs, then at least two spaces of
+// padding, then the text (see `serializeDayBlock` for why the padding is
+// what it is). The spaces are what keep this out of `ITEM_RE`'s way,
+// since that pattern requires `- ` *immediately* after the tabs.
+const DESCRIPTION_RE = /^(\t+)( {2,})(.*)$/;
+// The `> `-prefixed shape every description written before that change
+// carries. Read on import, never written again, so archive entries
+// already in the note keep round-tripping.
+const DESCRIPTION_LEGACY_RE = /^(\t+)> (.*)$/;
 
 let idCounter = 0;
 function nextId(prefix) {
@@ -540,19 +556,52 @@ function importWeekBlock(lines, tags, anchorDate) {
 		// Phase 6: a description continuation line attaches to whatever
 		// item was most recently pushed onto the current day -- the same
 		// "most recent" relationship the serializer wrote it under.
-		// Checked before `ITEM_RE` since a `> `-prefixed line never
-		// matches that pattern anyway, but checking it first keeps the
-		// two line kinds visually separate in this loop.
-		const descMatch = line.match(DESCRIPTION_RE);
-		if (descMatch) {
+		// Checked before `ITEM_RE` since neither description shape can
+		// match that pattern anyway, but checking it first keeps the
+		// line kinds visually separate in this loop. Both shapes are
+		// accepted: the padded one this version writes, and the older
+		// `> ` one already sitting in existing archive entries.
+		const legacyDescMatch = line.match(DESCRIPTION_LEGACY_RE);
+		const paddedDescMatch = legacyDescMatch ? null : line.match(DESCRIPTION_RE);
+		if (legacyDescMatch || paddedDescMatch) {
 			const dayItems = days[currentDayKey];
 			const lastItem = dayItems.length ? dayItems[dayItems.length - 1] : null;
 			if (!lastItem) {
 				throw new Error(`importWeekBlock: description line found with no preceding item on line ${i}: "${line}"`);
 			}
-			const descLine = descMatch[2];
+			let descLine;
+			if (legacyDescMatch) {
+				descLine = legacyDescMatch[2];
+			} else {
+				// Strips exactly the padding the serializer would have
+				// written for *this* item -- two spaces under a Main
+				// task, six under a subtask -- and keeps anything past
+				// it, so a description line that itself begins with
+				// spaces survives the round trip instead of having them
+				// absorbed into the padding.
+				const padWidth = lastItem.type === 'sub' ? 6 : 2;
+				const padded = paddedDescMatch[2];
+				const extra = padded.length > padWidth ? ' '.repeat(padded.length - padWidth) : '';
+				descLine = `${extra}${paddedDescMatch[3]}`;
+			}
 			lastItem.description = lastItem.description ? `${lastItem.description}\n${descLine}` : descLine;
 			continue;
+		}
+
+		// A description whose own text contains a blank line serializes
+		// to a padding-only line, which anything that trims trailing
+		// whitespace (an external formatter, a careless edit) will
+		// flatten to an empty string. Read as that description's blank
+		// line rather than as a parse error -- but only while a
+		// description is actually in progress, so a stray blank line
+		// anywhere else still fails loudly as it always has.
+		if (!line.trim()) {
+			const dayItems = days[currentDayKey];
+			const lastItem = dayItems.length ? dayItems[dayItems.length - 1] : null;
+			if (lastItem && lastItem.description !== undefined) {
+				lastItem.description = `${lastItem.description}\n`;
+				continue;
+			}
 		}
 
 		const itemMatch = line.match(ITEM_RE);
@@ -2894,38 +2943,59 @@ class TemplateMenuModal extends Modal {
 	}
 
 	/**
-	 * The three-way Cancel / Replace Including Today / Replace Excluding
-	 * Today choice, through `ConfirmModal`'s own `extraButtons` rather
-	 * than a hand-rolled modal. Cancel, Esc and an outside click all
-	 * leave the week alone — nothing is passed as `onCancel`, so every
-	 * non-choice path is a no-op.
+	 * The apply choice, through `ConfirmModal`'s own `extraButtons`
+	 * rather than a hand-rolled modal. Cancel, Esc and an outside click
+	 * all leave the week alone — nothing is passed as `onCancel`, so
+	 * every non-choice path is a no-op.
+	 *
+	 * This Week offers all four buttons: Cancel / Replace Including
+	 * Today / Replace Excluding Today / Replace Entirely. **Next Week
+	 * offers only Cancel and Replace Entirely** — none of next week has
+	 * happened yet, so "today" names no day inside it and the two
+	 * today-relative options would both be synonyms for replacing the
+	 * whole thing.
 	 */
 	confirmApply(template, weekKey) {
-		const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
+		const isThisWeek = weekKey === 'thisWeek';
+		const label = isThisWeek ? 'This Week' : 'Next Week';
+		// Excluding Today is the one that preserves the most, so it
+		// carries the suggested-action styling; Replace Entirely sits in
+		// the confirm slot at the end and takes the warning styling
+		// through `destructive`, matching how `ShortenWeekConfirmModal`
+		// marks its own discard path.
+		const extraButtons = isThisWeek
+			? [
+					{
+						text: 'Replace Including Today',
+						cls: 'work-btn',
+						onClick: () => this.runApply(template, weekKey, 'includingToday'),
+					},
+					{
+						text: 'Replace Excluding Today',
+						cls: 'work-btn work-btn-primary',
+						onClick: () => this.runApply(template, weekKey, 'excludingToday'),
+					},
+				]
+			: [];
+		const body = isThisWeek
+			? `Apply template "${template.name}" to This Week? Replace Including Today overwrites today onward, Replace Excluding Today overwrites tomorrow onward, and Replace Entirely overwrites every day of this week — including days already past. Control+Z in the Task Menu reverses any of them in one step.`
+			: `Apply template "${template.name}" to Next Week? Every day of next week is replaced; This Week is not touched. Control+Z in the Task Menu reverses this in one step.`;
+
 		new ConfirmModal(this.app, {
 			title: `Apply to ${label}`,
-			body: `Apply template "${template.name}" to ${label}? Days before today are never replaced. Control+Z in the Task Menu reverses this in one step.`,
+			body,
 			cancelText: 'Cancel',
-			// "Including Today" takes the warning styling and sits before
-			// the primary action: it is the one option that can discard
-			// work already done today, matching how
-			// `ShortenWeekConfirmModal` styles its own discard path.
-			extraButtons: [
-				{
-					text: 'Replace Including Today',
-					cls: 'work-btn work-btn-warning',
-					onClick: () => this.runApply(template, weekKey, true),
-				},
-			],
-			confirmText: 'Replace Excluding Today',
-			onConfirm: () => this.runApply(template, weekKey, false),
+			extraButtons,
+			confirmText: 'Replace Entirely',
+			destructive: true,
+			onConfirm: () => this.runApply(template, weekKey, 'entireWeek'),
 		}).open();
 	}
 
-	/** Applies, then pushes the single undo entry the plan calls for and repaints the Task Menu behind this modal plus any live board. */
-	runApply(template, weekKey, includeToday) {
+	/** Applies in one of `applyTemplateToWeek`'s three modes, then pushes the single undo entry the plan calls for and repaints the Task Menu behind this modal plus any live board. */
+	runApply(template, weekKey, mode) {
 		const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
-		const snapshot = this.plugin.applyTemplateToWeek(template, weekKey, includeToday);
+		const snapshot = this.plugin.applyTemplateToWeek(template, weekKey, mode);
 		const dayCount = Object.keys(snapshot.replacedDays).length;
 		new Notice(
 			`[work-dashboard] applied "${template.name}" to ${label} — ${dayCount} day${dayCount === 1 ? '' : 's'} replaced`
@@ -2942,7 +3012,7 @@ class TemplateMenuModal extends Modal {
 					this.plugin.refreshWorkListViews();
 				},
 				redo: () => {
-					this.plugin.applyTemplateToWeek(template, weekKey, includeToday);
+					this.plugin.applyTemplateToWeek(template, weekKey, mode);
 					this.taskMenu.render();
 					this.plugin.refreshWorkListViews();
 				},
@@ -5780,10 +5850,19 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/**
 	 * Session C, Phase 10: overwrites part or all of a week with
-	 * `template`, purely by date (the plan's "Apply is purely date-based"
-	 * decision). `includeToday` replaces today onward; otherwise tomorrow
-	 * onward. **A day before today is never touched under either**, so a
-	 * completion event logged earlier in the week survives an apply.
+	 * `template`. `mode` is one of:
+	 *
+	 * - `'excludingToday'` — tomorrow onward.
+	 * - `'includingToday'` — today onward.
+	 * - `'entireWeek'` — every day of this week, **including days
+	 *   already past**. Added after Phase 10 shipped, on request; it is
+	 *   the only mode that can overwrite a day that has already
+	 *   happened, which is why it is always the explicitly-labeled
+	 *   choice rather than any default. It still only ever touches the
+	 *   one week it was called for.
+	 *
+	 * The first two are purely date-based, from `todayIsoDateLocal`, so
+	 * a completion event logged earlier in the week survives them.
 	 *
 	 * Completion events belonging to items that *are* replaced get
 	 * cleared, which is Phase 3's rule applied unchanged — a task that no
@@ -5793,7 +5872,7 @@ module.exports = class WorkDashboard extends Plugin {
 	 * row. Pass that snapshot to `restoreWeekSnapshot` to undo the whole
 	 * apply in one step.
 	 */
-	applyTemplateToWeek(template, weekKey, includeToday) {
+	applyTemplateToWeek(template, weekKey, mode) {
 		const week = this.data[weekKey];
 		const monday = parseIsoDate(week.monday);
 		const todayKey = todayIsoDateLocal();
@@ -5810,9 +5889,13 @@ module.exports = class WorkDashboard extends Plugin {
 			// and `todayIsoDateLocal`), so a plain string comparison is a
 			// chronological one -- no Date math, and the same string
 			// equality `renderDayCard` already uses for the today-ring,
-			// just widened to an ordering.
+			// just widened to an ordering. `'entireWeek'` skips the
+			// comparison entirely rather than faking a boundary date.
 			const dateKey = formatIsoDate(addDays(monday, dayOffset(dayKey)));
-			const replace = includeToday ? dateKey >= todayKey : dateKey > todayKey;
+			let replace;
+			if (mode === 'entireWeek') replace = true;
+			else if (mode === 'includingToday') replace = dateKey >= todayKey;
+			else replace = dateKey > todayKey;
 			if (!replace) continue;
 
 			const previous = (week.days || {})[dayKey] || [];

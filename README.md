@@ -28,7 +28,7 @@ Save either week as a reusable template and apply it later, so a recurring week 
 
 - **Save as Template** on a week section header in the Task Menu saves that week — every day, task, tag, indent level, and description.
 - **Template Menu**, next to it, lists your templates with search and three sort orders (alphabetical, date created, recently chosen), shows a full preview of the selected one laid out exactly as it will apply, and lets you rename or delete it.
-- **Apply to This Week** / **Apply to Next Week** ask whether to replace **including today** or **excluding today**. Days earlier in the week are never replaced either way, and Control+Z in the Task Menu reverses a whole apply in one step.
+- **Apply to This Week** asks whether to replace **including today**, **excluding today**, or **entirely** — the first two leave days earlier in the week alone, and only Replace Entirely overwrites days that have already passed. **Apply to Next Week** just asks to replace entirely, since no day of next week has happened yet. Control+Z in the Task Menu reverses any apply in one step.
 - **Choose Template** marks one template as your default, and Roll Week then builds each new Next Week from it instead of a blank week. Clicking **Current Template** clears that again.
 
 ### Tag-completion heatmap

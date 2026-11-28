@@ -64,6 +64,18 @@ Entries are filed in phase order, so "what do I need to know before Phase N" is 
 
 **Phase 10 — verified by isolation harness, not yet by a live apply.** A harness loading the real `main.js` under a stubbed `obsidian` module and driving `applyTemplateToWeek` / `restoreWeekSnapshot` over a synthetic week passed 54 checks: days before today are byte-identical under *both* Replace options, Replace Excluding Today leaves today alone where Replace Including Today overwrites it, a past week is never touched at all, applied items carry fresh ids with `done: false` and their descriptions, completions on replaced days are cleared while those on preserved days survive, and one `restoreWeekSnapshot` restores every replaced day, the note, and every cleared completion with no duplicates — including after a redo. **Still owner-checkable only:** that Control+Z inside the Task Menu actually reaches the pushed entry, that cancelling by Esc or an outside click changes nothing, and that a real Roll Week builds Next Week from the chosen template.
 
+**Phase 10 follow-up — Replace Entirely, and Next Week's dialog loses the two today options.** Owner-requested after Phase 10 was validated end to end. `applyTemplateToWeek`'s `includeToday` boolean became a `mode` of `'excludingToday'` / `'includingToday'` / `'entireWeek'`, and `confirmApply` now shapes its dialog per week: This Week gets all four buttons (Cancel / Replace Including Today / Replace Excluding Today / Replace Entirely, in that order, Replace Entirely in `ConfirmModal`'s confirm slot with `destructive: true`), while **Next Week gets only Cancel and Replace Entirely** — no day of next week is today, so both today-relative options were synonyms for replacing the whole week there. The design decision above was rewritten rather than left contradicted. Harness-verified: see the entry below.
+
+**Phase 6 / Phase 11 follow-up — archive descriptions are indented continuation lines, not `> ` blockquotes.** Owner-reported after the live archive round trip: Obsidian renders a `\t+> ` line as a blockquote, accent bar down its left edge, which reads as a quotation rather than as part of the task. `serializeDayBlock` now pads each description line with the item's own tabs plus one space per character of the list marker in front of that item's text — two under a Main task's `- `, six under a subtask's `- [ ] ` — so the description starts exactly under the text it belongs to. Three consequences, all deliberate:
+
+- **`DESCRIPTION_RE` is now `/^(\t+)( {2,})(.*)$/`, and `DESCRIPTION_LEGACY_RE` keeps the `> ` shape readable.** Every description already written into an archive note is in the old shape, so the importer accepts both, per line — a half-converted note round-trips correctly. The legacy shape is never written again.
+- **The importer strips exactly the padding this item would have produced and keeps anything beyond it**, so a description line that itself begins with spaces survives instead of having them absorbed. A padding-only line (a blank line inside a description) that some external formatter trims to empty is also read as that description's blank line rather than throwing.
+- **Accepted edge case: a description line whose own text begins with `- [x]` can now be counted by the archive navigator's done/total.** `CHECKBOX_RE` is `/^\s*- \[([ xX])\]/`, and `\s*` admits the space padding where the old `> ` prefix blocked it. `ITEM_RE` is still unreachable, so such a line can never become a *task* — only the week's progress counter would read high. Left alone rather than tightening `CHECKBOX_RE` to tabs-only, which would silently stop counting any hand-written or legacy archive entry indented with spaces.
+
+**Phase 10 / Phase 6 follow-ups — verified by isolation harness.** The real `main.js` loaded with a test-only export shim appended to a `/tmp` copy (the repo file untouched), 45 checks: the serializer emits no `> ` at all and pads to two spaces under a Main task and six under a subtask; no description line matches `ITEM_RE` or `CHECKBOX_RE`; a `serializeWeek` → `importWeekBlock` round trip preserves a `<br>` line break, a single-line description, a multi-line description with its own leading spaces, and a reattached tag, with nothing leaking onto a neighbouring item; legacy `> ` lines and a block mixing both shapes both import; a blank line inside a description survives even after its padding is trimmed away; and each of the three apply modes replaces exactly the days it should, leaves This Week alone when applied to Next Week, reaches a past week only under `'entireWeek'`, and is reversed in one `restoreWeekSnapshot`.
+
+**Board follow-up — a multi-line task's bullet sits on its first line.** Owner-reported. `.work-item-row-inner` centers its children so the checkbox stays level with the text, which parked the `::before` bullet of a Shift+Enter task in the gap between its two lines. The bullet now takes `align-self: flex-start`; it is a text glyph in the row's own font, so that lands it on the first line with no guessed offset, and for a single-line row top and center are the same place. **The checkbox was deliberately not changed**: it is a fixed-height control rather than a text glyph, so `flex-start` would need exactly the magic `margin-top` the existing comment on that rule rejected. A multi-line *subtask* therefore still centers its checkbox — raise it if that reads badly.
+
 **Cross-phase — `refreshWorkListViews` no longer round-trips `setViewState`; it redraws through a widget registry.** The plan's "Two modals, not one re-skinned modal" decision justified stacking the Template Menu by citing the `setViewState` teardown that `TaskMenuModal.onClose` used to pay. Commit `50472a0` replaced that: `registerWeekWidget` maintains a `weekWidgets` set and `refreshWorkListViews()` is now a synchronous `for (const widget of this.weekWidgets) widget.rerender()`. The round trip was discarding the reader's scroll position every time the Task Menu closed. **The decision to stack modals still stands** — it matches how all existing modals compose, and Phase 9 should not revisit it — but its original justification is void, so the decision text has been rewritten rather than left citing a mechanism that no longer exists. Consequence for Phase 7: editing a description from the board can repaint in place without losing scroll, which is strictly better than what the plan assumed. Three call sites still `await` this now-synchronous method (harmless; awaiting `undefined` resolves immediately) and are left alone rather than swept into an unrelated commit.
 
 **Cross-phase — `refreshAllMarkdownViews` is scoped by rendered class and carries ephemeral state.** Commit `f603585`. It now filters leaves on `contentEl.querySelector('.work-dashboard')` instead of rebuilding every open markdown view, and passes `getEphemeralState()` through `setViewState`'s own `eState` argument so a settings commit keeps scroll and cursor. Path alone was the wrong filter, because a placeholder names the configured path and so every fence in the vault restates itself on a path edit. Unchanged in purpose: this is still the only thing that can re-evaluate which *branch* a fence takes, which a widget rerender cannot do.
@@ -107,43 +119,44 @@ Scoped to facts that would change the plan if false.
 
 ## Symbol map
 
-Current as of the Phase 8/9 owner-testing fixes (`main.js`, 7,935 lines). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
+Current as of the post-Phase-11 follow-ups (`main.js`, 8,290 lines). Re-derive with `rg -n` before trusting any of these — they shift with every change, and this section is the only one in the plan that is meant to be kept current.
 
 | Symbol | Line | Needed by |
 |---|---|---|
 | `normalizeTagName` | 392 | |
-| `serializeDayBlock` | 439 | reference for template serialization |
-| `ITEM_RE` / `DESCRIPTION_RE` | 489 / 493 | archive round-trip safety |
-| `importWeekBlock` | 510 | archive round-trip safety |
-| `stripItemsForTemplate` / `buildTemplateDaysFromWeek` | 639 / 648 | Phase 10 — same shape Apply must regenerate `id`/`done` back into |
-| `SCHEMA_VERSION` (= 7) | 687 | |
-| `buildDefaultData` (now seeds `templates: []`, `settings.defaultTemplateId: null`) | 690 | |
-| `todayIsoDateLocal` | 754 | **Phase 10's date boundary** |
-| `MARKDOWN_HINT_RE` (already carries `<br`) | 1201 | |
-| `renderItemText` | 1209 | |
-| `renderDayItems` (now opens `TaskDetailsModal` from `work-item-text` and renders the `work-item-desc-glyph`) | 1232 | |
-| `work-item-checkbox` | 1254 | sibling of `work-item-text`'s click target |
-| `work-item-text` | 1272 | click target, Phase 7 |
-| `renderDayCard` / `is-today` | 1314 / 1322 | **Phase 10's date boundary precedent** |
-| `weekBoardRowClassForCount` | 1346 | the one definition of board day grouping, live board and template preview alike |
-| `ConfirmModal` | 1456 | **Phase 10** |
-| `UndoStack` | 1522 | **Phase 10's apply-template undo entry** |
-| `TaskDetailsModal` | 1567 | Phase 7 |
-| `CreateTagModal` | 1640 | |
-| `AddTaskModal` | 1709 | |
-| `TemplateNameModal` (save *and* rename) | 1816 | |
-| `TaskMenuModal` | 1873 | |
-| `renderWeekSection` (header now carries `[Save as Template] [Template Menu]`) | 2075 | |
-| `buildTaskRow` | 2226 | |
-| `formatTemplateDate` | 2569 | |
-| `TemplateMenuModal` | 2586 | |
-| `CHECKBOX_RE` | 3090 | archive navigator done/total |
-| `recordCompletion` / `removeCompletion` | 5378 / 5385 | **Phase 10 — applying over a done day** |
-| `notifyCompletionChange` | 5433 | |
-| `deleteTag` | 5540 | |
-| `saveWeekAsTemplate` / `renameTemplate` / `deleteTemplate` | 5566 / 5581 / 5589 | Phase 10 reads `data.templates` the same way |
-| `registerWeekWidget` | 5770 | |
-| `refreshWorkListViews` (in-place, synchronous) | 5944 | **Phase 10** |
+| `serializeDayBlock` (writes padded description lines) | 439 | archive description format |
+| `ITEM_RE` | 499 | archive round-trip safety |
+| `DESCRIPTION_RE` (padded) / `DESCRIPTION_LEGACY_RE` (`> `) | 505 / 509 | both shapes are read; only the first is written |
+| `importWeekBlock` | 526 | archive round-trip safety |
+| `stripItemsForTemplate` / `buildTemplateDaysFromWeek` | 688 / 697 | week → template |
+| `instantiateTemplateItems` / `weekFromTemplate` | 713 / 729 | template → week, ids and `done: false` regenerated here |
+| `SCHEMA_VERSION` (= 7) | 768 | |
+| `buildDefaultData` (seeds `templates: []`, `settings.defaultTemplateId: null`) | 771 | |
+| `todayIsoDateLocal` | 835 | the apply boundary |
+| `MARKDOWN_HINT_RE` (carries `<br`) | 1282 | |
+| `renderItemText` | 1290 | |
+| `renderDayItems` (opens `TaskDetailsModal` from `work-item-text`, renders the `work-item-desc-glyph`) | 1313 | |
+| `renderDayCard` / `is-today` | 1395 | |
+| `weekBoardRowClassForCount` | 1427 | the one definition of board day grouping, live board and template preview alike |
+| `ConfirmModal` | 1537 | the apply dialog's four buttons |
+| `UndoStack` | 1603 | the apply-template undo entry |
+| `TaskDetailsModal` | 1648 | |
+| `CreateTagModal` / `AddTaskModal` | 1721 / 1790 | |
+| `TemplateNameModal` (save *and* rename) | 1897 | |
+| `TaskMenuModal` | 1954 | |
+| `renderWeekSection` (header carries `[Save as Template] [Template Menu]`) | 2156 | |
+| `buildTaskRow` | 2309 | |
+| `formatTemplateDate` | 2652 | |
+| `TemplateMenuModal` (`confirmApply` / `runApply` shape the apply dialog) | 2669 | |
+| `CHECKBOX_RE` | 3321 | archive navigator done/total — see the padded-description edge case |
+| `recordCompletion` / `removeCompletion` | 5609 / 5616 | |
+| `notifyCompletionChange` | 5664 | |
+| `deleteTag` | 5771 | |
+| `saveWeekAsTemplate` / `renameTemplate` / `deleteTemplate` | 5797 / 5812 / 5820 | |
+| `chooseTemplate` / `clearDefaultTemplate` / `defaultTemplate` | 5836 | the `settings.defaultTemplateId` trio |
+| `applyTemplateToWeek` (three `mode`s) / `restoreWeekSnapshot` | 5875 / 5924 | |
+| `registerWeekWidget` | 6116 | |
+| `refreshWorkListViews` (in-place, synchronous) | 6290 | |
 
 ## Measured analysis — the DOM-freeze concern
 
@@ -208,7 +221,9 @@ Owner-confirmed. Do not re-decide these mid-execution.
 
 **Deleting a task removes its completion events; deleting a tag does not.** These are different rules and they do not conflict. A task that no longer exists should not light a heatmap day, so the row-delete path gains `removeCompletion` + `notifyCompletionChange`. A tag's logged history survives deletion, which is what lets Phase 5's restore reconnect a re-created tag to it. **There is no retroactive orphan sweep, ever** — completions for weeks already archived by Roll Week are orphaned *by design*, and a sweep would destroy real history. The one pre-existing orphaned `t81` event in the Art Vault stays, and is the exact event that reconnects when "test" is re-created.
 
-**Apply is purely date-based.** Replace Excluding Today overwrites tomorrow onward; Replace Including Today overwrites today onward. Days before today are never touched, regardless of what is checked. One rule, no hidden behavior.
+**Apply is date-based, plus one explicitly-labeled override.** Replace Excluding Today overwrites tomorrow onward; Replace Including Today overwrites today onward; **Replace Entirely** overwrites every day of the week it is applied to, past days included. The two date-based options still never touch a day before today, and no option ever reaches a week it was not applied to. No hidden behavior: the override is a separate, named button, never a default.
+
+> Superseded reasoning, kept so the change is legible: this decision originally read "Days before today are never touched, regardless of what is checked. One rule, no hidden behavior," and Phase 10 shipped exactly that. Replace Entirely was added on owner request after Phase 10 was validated; the "no hidden behavior" half of the rule is what carried over, as a third labeled button rather than a modifier on the existing two. See the Phase 10 follow-up deviation entry.
 
 **Tag names normalize by uppercasing the first letter of each word and leaving the rest of each word as typed.** `leetcode` becomes `Leetcode`; `LeetCode` stays `LeetCode`. Normalization applies on create and restore only; existing names are not rewritten.
 
@@ -314,5 +329,6 @@ A fourth, separate item: `JP-Work-Vault`'s `data.json` gains `templates`, the tw
 
 Carried forward because no later phase can close these without a human looking at Obsidian.
 
-1. **Phase 4 / Phase 6 archive round trip, live.** The isolation harness passes all 28 checks (see the cross-phase deviation entry), but no real Roll Week has written a `<br>` or a `> ` continuation line into an archive note yet. Create a task with a Shift+Enter line break and a task with a description, run Roll Week, then run the dry-run import command and confirm it reports a clean round trip.
-2. **How Obsidian renders a `> ` continuation line.** The harness proves the line cannot be mistaken for a task or counted as a checkbox. It cannot say whether Obsidian renders it visually attached to its list item or as a separate blockquote. Worth a look during check 1; if it reads badly, that is a serializer-format question, not a data-integrity one.
+1. ~~**Phase 4 / Phase 6 archive round trip, live.**~~ **Closed Nov 28, 2026.** A real Roll Week wrote both a `<br>` line break and a description continuation line into the archive note, and the owner confirmed the `<br>` renders correctly and the Main task's description reads right.
+2. ~~**How Obsidian renders a `> ` continuation line.**~~ **Closed Nov 28, 2026, and it read badly** — Obsidian renders it as a blockquote with an accent bar down the left edge. That is exactly the "serializer-format question, not a data-integrity one" this item anticipated, and it is answered by the Phase 6 / Phase 11 follow-up deviation entry above: `> ` is gone, replaced by padding that aligns each description line under its item's text.
+3. **How a real Roll Week writes the new padded form.** Open. The harness proves the shape and the round trip, and the owner supplied the target format, but no Roll Week has written the padded form into an archive note yet. One Roll Week over a week carrying a Main-task description and a subtask description, followed by the dry-run import command, closes this.

@@ -137,6 +137,13 @@
 	margin-right: 0.4em;
 	color: var(--text-muted);
 	flex-shrink: 0;
+	/* A Shift+Enter task is two lines tall, and the row's own
+	   `align-items: center` below would park the bullet in the gap
+	   between them rather than against the first line. This bullet is a
+	   text glyph in the row's own font, so `flex-start` lands it exactly
+	   on that first line with no guessed offset -- and for the ordinary
+	   single-line row, top and center are the same place. */
+	align-self: flex-start;
 }
 
 .work-item-row-inner {
