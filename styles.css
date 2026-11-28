@@ -1601,6 +1601,17 @@ textarea.work-tm-row-text {
 	margin: 0 0 0.8em;
 }
 
+/* Session C, Phase 10: the selected template's own actions — the Choose
+   Template / Current Template toggle plus the two Apply buttons. Wraps
+   rather than overflowing, since the preview column narrows with the
+   modal. */
+.work-tplm-preview-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em;
+	margin: 0 0 0.8em;
+}
+
 /* The preview board itself carries `.work-week-board` and the live
    board's own `.work-week-board-row-*` classes (see
    `renderTemplatePreview`), so day grouping — 3/3/1 under a seven-day

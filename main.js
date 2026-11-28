@@ -653,6 +653,38 @@ function buildTemplateDaysFromWeek(week) {
 	return days;
 }
 
+/**
+ * Session C, Phase 10: the inverse of `stripItemsForTemplate` — turns one
+ * day of stored template items back into live items. Every item gets a
+ * fresh `id` (ids are regenerated at apply time, never stored, so
+ * applying the same template twice can never produce two items sharing
+ * an id) and every subtask gets `done: false`, so a template can never
+ * apply a day that starts out checked.
+ */
+function instantiateTemplateItems(items) {
+	return (items || []).map((item) => {
+		const live = {
+			id: nextId('i'),
+			text: item.text,
+			type: item.type,
+			indent: item.indent,
+			tagId: item.tagId || null,
+		};
+		if (item.type === 'sub') live.done = false;
+		if (item.description) live.description = item.description;
+		return live;
+	});
+}
+
+/** Builds a full week object for `monday` from `template`, in exactly the shape `blankWeekSkeleton` returns — so Roll Week can swap one for the other without any other code knowing which it got. */
+function weekFromTemplate(template, monday) {
+	const days = {};
+	for (const dayKey of dayOrder()) {
+		days[dayKey] = instantiateTemplateItems((template.days || {})[dayKey] || []);
+	}
+	return { monday: formatIsoDate(monday), note: template.note || '', days };
+}
+
 // Bumped to 3 by the settings tab: adds the `settings` object below. A v2
 // (or v1) file's `Object.assign(buildDefaultData(), loaded)` merge in
 // `onload` already fills the missing `settings` key from the default, so
@@ -2097,7 +2129,9 @@ class TaskMenuModal extends Modal {
 		});
 		const tplMenuBtn = headerActions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Template Menu' });
 		tplMenuBtn.addEventListener('click', () => {
-			new TemplateMenuModal(this.app, this.plugin).open();
+			// Passes this Task Menu through so Phase 10's apply can push
+			// onto its undo stack and re-render it.
+			new TemplateMenuModal(this.app, this.plugin, this).open();
 		});
 
 		const noteRow = section.createDiv({ cls: 'work-tm-field-row' });
@@ -2584,9 +2618,15 @@ function formatTemplateDate(ts) {
  * changes, matching the plan's "never the preview" rule.
  */
 class TemplateMenuModal extends Modal {
-	constructor(app, plugin) {
+	constructor(app, plugin, taskMenu) {
 		super(app);
 		this.plugin = plugin;
+		// The Task Menu this was opened from. Phase 10's apply pushes its
+		// undo entry onto that modal's own `undoStack` (there is one per
+		// Task Menu session) and re-renders it afterwards, so Control+Z
+		// in the Task Menu reverses an apply the same way it reverses a
+		// deleted row.
+		this.taskMenu = taskMenu || null;
 		this.searchTerm = '';
 		this.sortMode = 'alpha';
 		this.selectedId = null;
@@ -2626,7 +2666,12 @@ class TemplateMenuModal extends Modal {
 		sortSelect.createEl('option', { value: 'chosen', text: 'Recently chosen' });
 		sortSelect.value = this.sortMode;
 
+		// Tracked on `this` as well as locally so the Phase 10 actions in
+		// the preview column (which can reorder the list under
+		// "recently chosen", or clear a deleted default) can rebuild it
+		// without reaching back through the DOM.
 		const listEl = left.createDiv({ cls: 'work-tplm-list' });
+		this.listEl = listEl;
 
 		// Search and sort only ever touch `listEl` -- `this.previewEl`
 		// is rebuilt only from inside `renderList`'s own selection logic
@@ -2778,6 +2823,7 @@ class TemplateMenuModal extends Modal {
 		if (template.note) {
 			header.createEl('p', { cls: 'work-tplm-preview-note', text: template.note });
 		}
+		this.renderPreviewActions(header, template);
 
 		// Same containers and the same row-grouping rule the live board
 		// uses (`work-week-board` + `weekBoardRowClassForCount`), so a
@@ -2800,6 +2846,110 @@ class TemplateMenuModal extends Modal {
 				this.renderPreviewItems(list, (template.days || {})[dayKey] || []);
 			}
 		}
+	}
+
+	/**
+	 * Session C, Phase 10: the selected template's own actions — the
+	 * Choose Template / Current Template toggle, and Apply to This Week
+	 * / Apply to Next Week.
+	 *
+	 * The toggle reads "Current Template" when this template is already
+	 * `settings.defaultTemplateId`, and clicking it then *clears* the
+	 * default rather than rewriting it — that is the only way back to
+	 * "Roll Week starts Next Week blank", which is a state the owner can
+	 * legitimately want again.
+	 */
+	renderPreviewActions(parentEl, template) {
+		const actions = parentEl.createDiv({ cls: 'work-tplm-preview-actions' });
+		const isDefault = this.plugin.data.settings.defaultTemplateId === template.id;
+
+		const chooseBtn = actions.createEl('button', {
+			cls: `work-btn ${isDefault ? 'work-btn-primary' : ''}`,
+			text: isDefault ? 'Current Template' : 'Choose Template',
+			attr: {
+				title: isDefault
+					? 'Roll Week builds Next Week from this template — click to clear it'
+					: 'Make Roll Week build Next Week from this template',
+			},
+		});
+		chooseBtn.addEventListener('click', () => {
+			if (isDefault) {
+				this.plugin.clearDefaultTemplate();
+				new Notice('[work-dashboard] no default template — Next Week will start blank');
+			} else {
+				this.plugin.chooseTemplate(template.id);
+				new Notice(`[work-dashboard] default template is now "${template.name}"`);
+			}
+			// Rebuilds the list too, not just the preview: choosing
+			// stamps `lastChosenAt`, which is exactly what the "recently
+			// chosen" sort orders on.
+			this.renderList(this.listEl);
+		});
+
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
+			const applyBtn = actions.createEl('button', { cls: 'work-btn', text: `Apply to ${label}` });
+			applyBtn.addEventListener('click', () => this.confirmApply(template, weekKey));
+		}
+	}
+
+	/**
+	 * The three-way Cancel / Replace Including Today / Replace Excluding
+	 * Today choice, through `ConfirmModal`'s own `extraButtons` rather
+	 * than a hand-rolled modal. Cancel, Esc and an outside click all
+	 * leave the week alone — nothing is passed as `onCancel`, so every
+	 * non-choice path is a no-op.
+	 */
+	confirmApply(template, weekKey) {
+		const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
+		new ConfirmModal(this.app, {
+			title: `Apply to ${label}`,
+			body: `Apply template "${template.name}" to ${label}? Days before today are never replaced. Control+Z in the Task Menu reverses this in one step.`,
+			cancelText: 'Cancel',
+			// "Including Today" takes the warning styling and sits before
+			// the primary action: it is the one option that can discard
+			// work already done today, matching how
+			// `ShortenWeekConfirmModal` styles its own discard path.
+			extraButtons: [
+				{
+					text: 'Replace Including Today',
+					cls: 'work-btn work-btn-warning',
+					onClick: () => this.runApply(template, weekKey, true),
+				},
+			],
+			confirmText: 'Replace Excluding Today',
+			onConfirm: () => this.runApply(template, weekKey, false),
+		}).open();
+	}
+
+	/** Applies, then pushes the single undo entry the plan calls for and repaints the Task Menu behind this modal plus any live board. */
+	runApply(template, weekKey, includeToday) {
+		const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
+		const snapshot = this.plugin.applyTemplateToWeek(template, weekKey, includeToday);
+		const dayCount = Object.keys(snapshot.replacedDays).length;
+		new Notice(
+			`[work-dashboard] applied "${template.name}" to ${label} — ${dayCount} day${dayCount === 1 ? '' : 's'} replaced`
+		);
+
+		if (this.taskMenu) {
+			// One entry for the whole apply, both directions: undo puts
+			// every replaced day's original items (and their completion
+			// events) back, redo runs the same apply again.
+			this.taskMenu.undoStack.push({
+				undo: () => {
+					this.plugin.restoreWeekSnapshot(snapshot);
+					this.taskMenu.render();
+					this.plugin.refreshWorkListViews();
+				},
+				redo: () => {
+					this.plugin.applyTemplateToWeek(template, weekKey, includeToday);
+					this.taskMenu.render();
+					this.plugin.refreshWorkListViews();
+				},
+			});
+			this.taskMenu.render();
+		}
+		this.plugin.refreshWorkListViews();
 	}
 
 	/** Read-only nested list for one day of a template preview. Mirrors `renderDayItems`' own indent-to-nesting stack, but with no checkbox listeners and plain text instead of `MarkdownRenderer` -- see the class-level doc comment on why. */
@@ -2857,6 +3007,17 @@ class RollWeekConfirmModal extends Modal {
 
 		contentEl.createEl('p', {
 			text: `Archive "${archivingLabel}" into the archive note, promote "${promotedLabel}" to This Week, and create a new Next Week: "${creatingLabel}".`,
+		});
+
+		// Phase 10: names the template the new Next Week will be built
+		// from, since that is now a choice the owner made earlier (in the
+		// Template Menu) rather than always the blank skeleton.
+		const defaultTemplate = this.plugin.defaultTemplate();
+		contentEl.createEl('p', {
+			cls: 'work-td-hint',
+			text: defaultTemplate
+				? `The new Next Week will be built from template "${defaultTemplate.name}".`
+				: 'The new Next Week will start blank — choose a default template in the Template Menu to change that.',
 		});
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
@@ -5585,10 +5746,112 @@ module.exports = class WorkDashboard extends Plugin {
 		this.scheduleSave();
 	}
 
-	/** Removes a template outright. No retroactive handling of `settings.defaultTemplateId` here — nothing writes that key until Phase 10, so it cannot yet point at a deleted template. */
+	/** Removes a template outright, clearing `settings.defaultTemplateId` if it was the one pointed at — Phase 10 made that key reachable, and a default naming a template that no longer exists would silently send Roll Week back to a blank week with no indication why. */
 	deleteTemplate(templateId) {
 		this.data.templates = (this.data.templates || []).filter((t) => t.id !== templateId);
+		if (this.data.settings.defaultTemplateId === templateId) {
+			this.data.settings.defaultTemplateId = null;
+		}
 		this.scheduleSave();
+	}
+
+	/** The template `settings.defaultTemplateId` names, or `null` — including when the key is set but no template matches, which `deleteTemplate` above prevents but a hand-edited `data.json` could still produce. */
+	defaultTemplate() {
+		const id = this.data.settings.defaultTemplateId;
+		if (!id) return null;
+		return (this.data.templates || []).find((t) => t.id === id) || null;
+	}
+
+	/** Session C, Phase 10: makes `templateId` the default Roll Week builds its new Next Week from, and stamps `lastChosenAt` (epoch ms, the same convention `createdAt` and `recordCompletion`'s own `ts` use) so Phase 9's "recently chosen" sort has something to order on. */
+	chooseTemplate(templateId) {
+		const template = (this.data.templates || []).find((t) => t.id === templateId);
+		if (!template) return null;
+		template.lastChosenAt = Date.now();
+		this.data.settings.defaultTemplateId = template.id;
+		this.scheduleSave();
+		return template;
+	}
+
+	/** Clears the default, sending Roll Week back to `blankWeekSkeleton`. `lastChosenAt` is deliberately left behind: it records that a template *was* chosen once, which is what the "recently chosen" sort reads, not a mirror of which one is current. */
+	clearDefaultTemplate() {
+		this.data.settings.defaultTemplateId = null;
+		this.scheduleSave();
+	}
+
+	/**
+	 * Session C, Phase 10: overwrites part or all of a week with
+	 * `template`, purely by date (the plan's "Apply is purely date-based"
+	 * decision). `includeToday` replaces today onward; otherwise tomorrow
+	 * onward. **A day before today is never touched under either**, so a
+	 * completion event logged earlier in the week survives an apply.
+	 *
+	 * Completion events belonging to items that *are* replaced get
+	 * cleared, which is Phase 3's rule applied unchanged — a task that no
+	 * longer exists should not light a heatmap day — and the returned
+	 * snapshot carries enough to put them back, exactly as
+	 * `TaskMenuModal#deleteChunkAt`'s own undo entry does for a deleted
+	 * row. Pass that snapshot to `restoreWeekSnapshot` to undo the whole
+	 * apply in one step.
+	 */
+	applyTemplateToWeek(template, weekKey, includeToday) {
+		const week = this.data[weekKey];
+		const monday = parseIsoDate(week.monday);
+		const todayKey = todayIsoDateLocal();
+		const snapshot = {
+			weekKey,
+			previousNote: week.note || '',
+			replacedDays: {},
+			removedCompletions: [],
+		};
+		let removedTs = null;
+
+		for (const dayKey of dayOrder()) {
+			// Both keys are zero-padded "YYYY-MM-DD" (see `formatIsoDate`
+			// and `todayIsoDateLocal`), so a plain string comparison is a
+			// chronological one -- no Date math, and the same string
+			// equality `renderDayCard` already uses for the today-ring,
+			// just widened to an ordering.
+			const dateKey = formatIsoDate(addDays(monday, dayOffset(dayKey)));
+			const replace = includeToday ? dateKey >= todayKey : dateKey > todayKey;
+			if (!replace) continue;
+
+			const previous = (week.days || {})[dayKey] || [];
+			snapshot.replacedDays[dayKey] = previous;
+			for (const item of previous) {
+				const ts = this.removeCompletion(item);
+				if (ts != null) {
+					removedTs = ts;
+					snapshot.removedCompletions.push({ itemId: item.id, tagId: item.tagId, ts });
+				}
+			}
+			week.days[dayKey] = instantiateTemplateItems((template.days || {})[dayKey] || []);
+		}
+
+		// The week note is part of what a template captured
+		// (`saveWeekAsTemplate` stores it), so an apply carries it over
+		// and the snapshot above restores the old one on undo. The
+		// date rule governs days, not this field.
+		week.note = template.note || '';
+		this.scheduleSave();
+		if (removedTs != null) this.notifyCompletionChange(removedTs);
+		return snapshot;
+	}
+
+	/** Reverses one `applyTemplateToWeek` call: the replaced days get their original item objects back (same ids), the week note is restored, and every completion event that apply cleared is pushed back onto the log. */
+	restoreWeekSnapshot(snapshot) {
+		const week = this.data[snapshot.weekKey];
+		if (!week) return;
+		for (const dayKey of Object.keys(snapshot.replacedDays)) {
+			week.days[dayKey] = snapshot.replacedDays[dayKey];
+		}
+		week.note = snapshot.previousNote;
+		for (const rc of snapshot.removedCompletions) {
+			this.data.completions.push({ ts: rc.ts, tagId: rc.tagId, itemId: rc.itemId });
+		}
+		this.scheduleSave();
+		if (snapshot.removedCompletions.length) {
+			this.notifyCompletionChange(snapshot.removedCompletions[snapshot.removedCompletions.length - 1].ts);
+		}
 	}
 
 	/**
@@ -6491,7 +6754,16 @@ module.exports = class WorkDashboard extends Plugin {
 		this.data.undo = snapshot;
 		this.data.thisWeek = this.data.nextWeek;
 		const newNextMonday = addDays(parseIsoDate(this.data.thisWeek.monday), 7);
-		this.data.nextWeek = blankWeekSkeleton(newNextMonday, '');
+		// Phase 10: the new Next Week comes from
+		// `settings.defaultTemplateId` when one is set, and from the
+		// blank skeleton when it is not. `weekFromTemplate` returns the
+		// same shape `blankWeekSkeleton` does, so nothing downstream --
+		// the archive serializer, the board, `rollWeekStep`'s own undo
+		// snapshot -- can tell which branch produced the week.
+		const defaultTemplate = this.defaultTemplate();
+		this.data.nextWeek = defaultTemplate
+			? weekFromTemplate(defaultTemplate, newNextMonday)
+			: blankWeekSkeleton(newNextMonday, '');
 
 		return rollover;
 	}
