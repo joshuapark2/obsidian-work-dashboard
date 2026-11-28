@@ -89,36 +89,42 @@ Scoped to facts that would change the plan if false.
 
 ## Symbol map
 
-Current as of Phase 6 (`main.js`, 7,383 lines; `f603585`). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
+Current as of Phase 9 (`main.js`, 7,867 lines; `f3e28b9`). Re-derive with `rg -n` before trusting any of these — they shift with every phase, and this section is the only one in the plan that is meant to be kept current.
 
 | Symbol | Line | Needed by |
 |---|---|---|
-| `normalizeTagName` | 392 | Phase 8 (template names reuse the tag rule, if wanted) |
+| `normalizeTagName` | 392 | |
 | `serializeDayBlock` | 439 | reference for template serialization |
 | `ITEM_RE` / `DESCRIPTION_RE` | 489 / 493 | archive round-trip safety |
 | `importWeekBlock` | 510 | archive round-trip safety |
-| `SCHEMA_VERSION` (= 6) | 655 | Phase 8 bumps to 7 for `templates` |
-| `buildDefaultData` | 658 | Phase 8 adds `templates` and `defaultTemplateId` |
-| `todayIsoDateLocal` | 710 | Phase 10's date boundary |
-| `MARKDOWN_HINT_RE` (already carries `<br`) | 1157 | Phase 7's detail view rendering |
-| `renderItemText` | 1165 | Phase 7 |
-| `renderDayItems` | 1188 | Phase 7 adds the description glyph here |
-| `work-item-checkbox` | 1210 | Phase 7 — sibling of the click target |
-| `work-item-text` | 1228 | **Phase 7's click target** |
-| `renderDayCard` / `is-today` | 1249 / 1257 | Phase 10's date boundary precedent |
-| `ConfirmModal` | 1382 | Phases 9 and 10 |
-| `UndoStack` | 1448 | Phase 10's apply-template undo entry |
-| `CreateTagModal` | 1490 | |
-| `AddTaskModal` | 1559 | |
-| `TaskMenuModal` | 1656 | |
-| `renderWeekSection` | 1858 | **Phase 8's button placement** |
-| `buildTaskRow` | 1986 | |
-| `CHECKBOX_RE` | 2576 | archive navigator done/total |
-| `recordCompletion` / `removeCompletion` | 4864 / 4871 | Phase 10 — applying over a done day |
-| `notifyCompletionChange` | 4919 | |
-| `deleteTag` | 5026 | |
-| `registerWeekWidget` | 5218 | Phase 7 — how a board repaint reaches the DOM |
-| `refreshWorkListViews` (in-place, synchronous) | 5392 | Phases 7 and 10 |
+| `stripItemsForTemplate` / `buildTemplateDaysFromWeek` | 639 / 648 | Phase 10 — same shape Apply must regenerate `id`/`done` back into |
+| `SCHEMA_VERSION` (= 7) | 687 | |
+| `buildDefaultData` (now seeds `templates: []`, `settings.defaultTemplateId: null`) | 690 | |
+| `todayIsoDateLocal` | 754 | **Phase 10's date boundary** |
+| `MARKDOWN_HINT_RE` (already carries `<br`) | 1201 | |
+| `renderItemText` | 1209 | |
+| `renderDayItems` (now opens `TaskDetailsModal` from `work-item-text` and renders the `work-item-desc-glyph`) | 1232 | |
+| `work-item-checkbox` | 1254 | sibling of `work-item-text`'s click target |
+| `work-item-text` | 1272 | click target, Phase 7 |
+| `renderDayCard` / `is-today` | 1314 / 1322 | **Phase 10's date boundary precedent** |
+| `ConfirmModal` | 1447 | **Phase 10** |
+| `UndoStack` | 1513 | **Phase 10's apply-template undo entry** |
+| `TaskDetailsModal` | 1558 | Phase 7 |
+| `CreateTagModal` | 1631 | |
+| `AddTaskModal` | 1700 | |
+| `SaveTemplateModal` | 1805 | |
+| `TaskMenuModal` | 1854 | |
+| `renderWeekSection` (header now carries `[Save as Template] [Template Menu]`) | 2056 | |
+| `buildTaskRow` | 2184 | |
+| `formatTemplateDate` | 2543 | |
+| `TemplateMenuModal` | 2560 | |
+| `CHECKBOX_RE` | 3030 | archive navigator done/total |
+| `recordCompletion` / `removeCompletion` | 5318 / 5325 | **Phase 10 — applying over a done day** |
+| `notifyCompletionChange` | 5373 | |
+| `deleteTag` | 5480 | |
+| `saveWeekAsTemplate` / `deleteTemplate` | 5506 / 5521 | Phase 10 reads `data.templates` the same way |
+| `registerWeekWidget` | 5702 | |
+| `refreshWorkListViews` (in-place, synchronous) | 5876 | **Phase 10** |
 
 ## Measured analysis — the DOM-freeze concern
 
@@ -262,10 +268,12 @@ Three to four phases per session. Each session starts by reading the plan file a
 - Session A: Phases 0-3 — reconcile, shared primitives, both bug fixes *(complete)*
 - Session B: Phases 4-6 — keyboard, tag identity, descriptions *(complete, with eleven unplanned follow-up commits; all are recorded in the Deviations section above, and the two that constrain later work are the `Scope`-not-DOM-listener rule for modal hotkeys and the in-place widget rerender replacing `setViewState`)*
 - Session B.1: reconciliation — line references refreshed into the Symbol map, the Two modals justification rewritten, six deviation entries backfilled, the cross-plan file added to the allowlist, the Save as Template placement settled, and the two archive serializer paths covered by an isolation harness *(complete)*
-- Session C: Phases 7-9 — detail view, template data, template menu
+- Session C: Phases 7-9 — detail view, template data, template menu *(complete; three phase commits, `6d7e814` / `ac59686` / `f3e28b9`, no deviations)*
 - Session D: Phases 10-11 — apply and release
 
-**Starting Session C cold.** Read this file first, then confirm three things before touching code: the repo's working tree is clean; the Symbol map's line numbers still resolve (`rg -n 'work-item-text|renderWeekSection|class ConfirmModal' main.js`); and the two outstanding owner verifications below are either done or knowingly deferred. Nothing else from Sessions A or B is needed.
+**Starting Session D cold.** Read this file first, then confirm three things before touching code: the repo's working tree is clean; the Symbol map's line numbers still resolve (`rg -n 'TemplateMenuModal|refreshWorkListViews|class ConfirmModal|class UndoStack' main.js`); and the two outstanding owner verifications below are either done or knowingly deferred. Nothing else from Sessions A, B, or C is needed.
+
+**Session C notes for Phase 10.** No deviations; all three phases shipped as written. Two things worth knowing before Phase 10 starts: `TaskDetailsModal` (Phase 7) saves `item.description` in `onClose`, which fires on every close path including a stray Esc — Phase 10's `ConfirmModal`-based apply flow should rely on the same `onClose`-always-runs guarantee rather than re-deriving it. `saveWeekAsTemplate` (Phase 8) stores `createdAt` and leaves `lastChosenAt` as epoch-ms (`Date.now()`), matching `recordCompletion`'s own timestamp convention — Phase 10's Choose Template should write `lastChosenAt` the same way, not an ISO date string, so Phase 9's "recently chosen" sort keeps comparing numbers.
 
 ## Resolved open items
 
