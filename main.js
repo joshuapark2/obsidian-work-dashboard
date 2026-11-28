@@ -5241,38 +5241,62 @@ module.exports = class WorkDashboard extends Plugin {
 	}
 
 	/**
-	 * Forces every open view onto the dashboard note to fully rebuild, so edits made in the
-	 * Task Menu modal (which mutates `this.data` directly, bypassing the
-	 * cached live-preview code block widgets) are visible in both Reading and
-	 * Live Preview mode as soon as the modal closes. `setViewState` back to
-	 * the same state is the documented way to force a markdown view to
-	 * recreate itself; it is only called on modal close, not during normal
-	 * board interaction, so it is not a performance concern.
+	 * Forces every open view onto the dashboard note to fully rebuild, so
+	 * edits made in the Task Menu modal (which mutates `this.data`
+	 * directly, bypassing the cached live-preview code block widgets) are
+	 * visible in both Reading and Live Preview mode as soon as the modal
+	 * closes.
 	 *
-	 * Reported not to refresh Live Preview specifically (Reading mode was
-	 * not reported broken). Best-effort, unverified-live addition: a
-	 * no-op `vault.process` rewrite of the file's own current text runs
-	 * first, on the theory that Obsidian's Live Preview embed-widget
-	 * cache for a registered code-block processor may be keyed off the
-	 * file's content hash/mtime rather than torn down by the view
-	 * recreation alone — since Task Menu edits never touch the note's
-	 * text, that identity never otherwise changes. Writing back the
-	 * exact text that is already there does not create any visible diff
-	 * or touch undo history beyond Obsidian's own file-write bookkeeping.
+	 * Reading mode: the `setViewState` round-trip below is the documented
+	 * way to force a markdown view to recreate itself, and was confirmed
+	 * (by the owner) still working for this mode.
+	 *
+	 * Live Preview / Source mode: the same round-trip was confirmed NOT
+	 * to refresh it. Separately confirmed (by the owner): moving the
+	 * mouse so the cursor enters a `work-week`/`work-week-next` block's
+	 * raw-source view, then leaves it again, *does* refresh it correctly.
+	 * That tracks with how Obsidian's Live Preview actually decides
+	 * whether to show a code block as its rendered widget or as raw
+	 * source — by whether the cursor/selection currently overlaps the
+	 * block's line range — re-running our registered processor only when
+	 * that overlap *changes*. This replaces the round-trip for these
+	 * leaves with the same transition, triggered programmatically rather
+	 * than by hand: scan `editor.getValue()` for each such fence's
+	 * opening line (a plain text scan, the same approach
+	 * `archiveHeadingFoldInfo` already uses elsewhere in this file, not
+	 * `metadataCache`), move the cursor onto it (entering the block),
+	 * then immediately back to wherever it already was (leaving again) —
+	 * a true no-op from the user's point of view, since the cursor ends
+	 * up exactly where it started.
 	 */
 	async refreshWorkListViews() {
-		const file = resolveMarkdownFile(this.app.vault, WORK_LIST_PATH);
-		if (file) {
-			await this.app.vault.process(file, (currentText) => currentText);
-		}
 		const leaves = this.app.workspace.getLeavesOfType('markdown').filter((leaf) => {
 			const leafFile = leaf.view && leaf.view.file;
 			return leafFile && leafFile.path === WORK_LIST_PATH;
 		});
 		for (const leaf of leaves) {
-			const state = leaf.getViewState();
-			await leaf.setViewState({ type: 'empty' });
-			await leaf.setViewState(state);
+			const view = leaf.view;
+			const mode = typeof view.getMode === 'function' ? view.getMode() : null;
+			if (mode === 'preview') {
+				const state = leaf.getViewState();
+				await leaf.setViewState({ type: 'empty' });
+				await leaf.setViewState(state);
+				continue;
+			}
+
+			const editor = view.editor;
+			if (!editor || typeof editor.setCursor !== 'function' || typeof editor.getValue !== 'function') continue;
+			const lines = editor.getValue().split('\n');
+			const blockStartLines = [];
+			for (let i = 0; i < lines.length; i++) {
+				if (/^```work-week(-next)?\s*$/.test(lines[i].trim())) blockStartLines.push(i);
+			}
+			if (!blockStartLines.length) continue;
+			const originalCursor = editor.getCursor();
+			for (const lineIdx of blockStartLines) {
+				editor.setCursor({ line: lineIdx, ch: 0 });
+			}
+			editor.setCursor(originalCursor);
 		}
 	}
 
