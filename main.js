@@ -777,7 +777,7 @@ function weekFromTemplate(template, monday) {
 // an entirely-absent `templates` key, and the existing settings re-merge
 // backfills `defaultTemplateId` into a settings object that already
 // exists on disk — no new migration function needed for either.
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -785,6 +785,7 @@ function buildDefaultData() {
 	const nextMonday = addDays(thisMonday, 7);
 	return {
 		schemaVersion: SCHEMA_VERSION,
+		lastSaved: 0,
 		imported: false,
 		tags: [],
 		events: {},
@@ -5264,7 +5265,10 @@ module.exports = class WorkDashboard extends Plugin {
 		// bump-specific migration function each time.
 		this.data.settings = Object.assign(buildDefaultData().settings, this.data.settings || {});
 		this.data.schemaVersion = SCHEMA_VERSION;
+		if (!this.data.lastSaved) this.data.lastSaved = 0;
 		this.saveTimer = null;
+		this.lastInteractionTime = 0;
+		this._lastKnownDataMtime = null;
 		// Blocks a second Roll Week (or Undo) from starting while one is
 		// still in flight; cleared in a `finally` in both methods. See
 		// Phase 1 of docs/plans/community-plugin-and-week-layouts.md.
@@ -5384,6 +5388,8 @@ module.exports = class WorkDashboard extends Plugin {
 			name: 'Import legacy archive (writes)',
 			callback: () => this.importLegacyArchive(),
 		});
+
+		this._startSyncWatcher();
 	}
 
 	async onunload() {
@@ -5392,9 +5398,11 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/** Debounces data.json writes ~500ms so rapid checkbox toggling coalesces into one write. */
 	scheduleSave() {
+		this.lastInteractionTime = Date.now();
 		if (this.saveTimer) clearTimeout(this.saveTimer);
 		this.saveTimer = setTimeout(() => {
 			this.saveTimer = null;
+			this.data.lastSaved = Date.now();
 			this.saveData(this.data);
 		}, 500);
 	}
@@ -5405,7 +5413,66 @@ module.exports = class WorkDashboard extends Plugin {
 			clearTimeout(this.saveTimer);
 			this.saveTimer = null;
 		}
+		this.data.lastSaved = Date.now();
 		await this.saveData(this.data);
+	}
+
+	/** Starts a 10-second interval that detects when Obsidian Sync (or any external process) updates data.json on disk and triggers an idle-safe reload. */
+	_startSyncWatcher() {
+		this.registerInterval(window.setInterval(() => this._checkExternalDataChange(), 10000));
+	}
+
+	/** Polls data.json mtime; if changed and the user has been idle for 5+ seconds, hands off to _reloadFromExternalChange. */
+	async _checkExternalDataChange() {
+		if (Date.now() - this.lastInteractionTime < 5000) return;
+		try {
+			const path = `${this.app.vault.configDir}/plugins/work-dashboard/data.json`;
+			const stat = await this.app.vault.adapter.stat(path);
+			if (!stat) return;
+			const prevMtime = this._lastKnownDataMtime;
+			this._lastKnownDataMtime = stat.mtime;
+			// prevMtime === null means first check: always inspect the file so a
+			// sync that completed before the first interval is never silently missed.
+			if (prevMtime !== null && stat.mtime <= prevMtime) return;
+			await this._reloadFromExternalChange(path);
+		} catch (e) {
+			// File may be mid-write; next interval will retry.
+		}
+	}
+
+	/**
+	 * Reads data.json from disk, runs the same schema migrations as onload,
+	 * and replaces in-memory data only when the incoming lastSaved timestamp
+	 * is strictly newer than the current one (guards against stale pushes
+	 * from devices that haven't been opened recently).
+	 */
+	async _reloadFromExternalChange(path) {
+		try {
+			const raw = await this.app.vault.adapter.read(path);
+			const incoming = JSON.parse(raw);
+			const incomingLastSaved = incoming.lastSaved || 0;
+			if (incomingLastSaved <= (this.data.lastSaved || 0)) return;
+
+			// Apply the same migrations as onload.
+			const migrated = Object.assign(buildDefaultData(), incoming);
+			migrated.settings = Object.assign(buildDefaultData().settings, incoming.settings || {});
+			if (!Array.isArray(migrated.completions)) migrated.completions = [];
+			if (!Array.isArray(migrated.retiredTags)) migrated.retiredTags = [];
+			if (!migrated.heatmap) migrated.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
+			migrated.schemaVersion = SCHEMA_VERSION;
+			migrated.lastSaved = incomingLastSaved;
+
+			this.data = migrated;
+			this.applySettings();
+			this.seedIdCounter();
+			this.dedupeItemIds();
+			this.refreshWorkListViews();
+			this.notifyCompletionChange(Date.now());
+			await this.refreshAllMarkdownViews();
+			new Notice('Work Dashboard: synced from another device.');
+		} catch (e) {
+			// Parse error or partial write — skip; next interval will retry.
+		}
 	}
 
 	/**
