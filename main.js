@@ -5613,6 +5613,10 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 
 		this.applySettings();
+		this.seedIdCounter();
+		this.dedupeItemIds();
+		this.refreshWorkListViews();
+		this.notifyCompletionChange(Date.now());
 		await this.flushSave();
 
 		const restoredSettings = this.data.settings || {};
