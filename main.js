@@ -951,7 +951,7 @@ function buildDefaultData() {
 			taskMenuWidth: null,
 			taskMenuHeight: null,
 			// Which type Add Task preselects.
-			defaultTaskType: 'sub',
+			defaultTaskType: 'main',
 			// Session C, Phase 8: which template Roll Week's new Next
 			// Week uses instead of `blankWeekSkeleton` (wired in
 			// Phase 10) and which Select as Default preselects. `null`
@@ -2320,7 +2320,7 @@ class AddTaskModal extends Modal {
 		const typeSelect = typeRow.createEl('select', { cls: 'work-tm-select' });
 		typeSelect.createEl('option', { value: 'main', text: 'Main Task (bullet)' });
 		typeSelect.createEl('option', { value: 'sub', text: 'Subtask (checkbox)' });
-		typeSelect.value = this.plugin.data.settings.defaultTaskType || 'sub';
+		typeSelect.value = this.plugin.data.settings.defaultTaskType || 'main';
 
 		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		tagRow.createEl('label', { text: 'Tag' });
@@ -5608,7 +5608,7 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			.addDropdown((dropdown) => {
 				dropdown.addOption('main', 'Main Task (bullet)');
 				dropdown.addOption('sub', 'Subtask (checkbox)');
-				dropdown.setValue(settings.defaultTaskType || 'sub');
+				dropdown.setValue(settings.defaultTaskType || 'main');
 				dropdown.onChange((value) => {
 					settings.defaultTaskType = value;
 					this.plugin.scheduleSave();

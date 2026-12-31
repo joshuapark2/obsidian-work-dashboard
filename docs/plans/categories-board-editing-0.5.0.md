@@ -74,6 +74,10 @@ Append-only, filed in phase order.
 
 **Phase 6 - Add Task preselects Subtask by default (owner-requested change).** The plan did not touch the default. `settings.defaultTaskType` already existed with its own setting, so only its built-in value changed, from Main Task to Subtask. A choice already saved in a vault is kept: the Work and Art vaults are on Subtask, and the dev vault is on Main Task until its setting is changed. Phase 9's CHANGELOG must list the new default.
 
+**Phase 6 - The built-in default task type is Main Task again (reverted, supersedes the entry above).** The owner prefers to choose Subtask through the existing Default task type setting, so the change to the built-in value was undone. Add Task follows that setting, as it did in 0.4.1. Phase 9's CHANGELOG has nothing to list for this.
+
+**Phases 5-6 - Enter changes confirmed live by the owner.** Enter as Add Another Task, multi-line titles in Add Task, and Enter as Done in Task Details.
+
 **Phases 6-8 - Confirmed live by the owner.** Highlighting in Task Details, on the board, in the Task Menu and in Add Task; adding tasks from the board; and the three views with the choice remembered. This clears Phase 8's stop conditions and items 7 to 9 of the Phase 9 checklist, except for the Enter change above, which came out of that check.
 
 ## Shape of the change (allowlist)
