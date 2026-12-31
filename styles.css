@@ -402,7 +402,7 @@
  *
  * `.work-tm-row-head` is deliberately not named `.work-tm-row-main` --
  * the `<li>` itself already carries `work-tm-row-${item.type}` (see
- * `buildTaskRow`), so a Main task's `<li>` would otherwise ALSO match a
+ * `buildTaskRow`), so a Main Task's `<li>` would otherwise ALSO match a
  * `.work-tm-row-main` selector meant only for the inner wrapper,
  * `display: flex`-ing the whole `<li>` and cramming this line and
  * `.work-tm-row-description` side-by-side instead of stacked.
@@ -521,6 +521,21 @@ textarea.work-tm-row-text {
 .work-btn:disabled {
 	opacity: 0.45;
 	cursor: not-allowed;
+}
+
+/* The Template Menu's "Current Default" status button. Disabled because
+   there is nothing left to select, but it reports a chosen state rather
+   than an unavailable action, so it opts out of the fade above and reads as
+   selected: accent outline and text instead of a solid primary fill. */
+.work-btn.work-btn-selected:disabled,
+.work-btn.work-btn-selected:disabled:hover {
+	opacity: 1;
+	cursor: default;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-accent);
+	border-color: var(--interactive-accent);
+	font-weight: 600;
 }
 
 /* Tag manager, at the top of the Task Menu modal */
@@ -1620,8 +1635,8 @@ textarea.work-tm-row-text {
 	margin: 0 0 0.8em;
 }
 
-/* Session C, Phase 10: the selected template's own actions — the Choose
-   Template / Current Template toggle plus the two Apply buttons. Wraps
+/* Session C, Phase 10: the selected template's own actions — the
+   default-template controls plus the two Apply buttons. Wraps
    rather than overflowing, since the preview column narrows with the
    modal. */
 .work-tplm-preview-actions {

@@ -467,13 +467,13 @@ function serializeDayBlock(dayKey, items, tags) {
 		// the left edge and all, which reads as a quotation rather than
 		// as part of the task. They are now indentation only, padded by
 		// one space per character of the list marker in front of the
-		// item's own text (`- ` for a Main task, `- [ ] ` for a
+		// item's own text (`- ` for a Main Task, `- [ ] ` for a
 		// subtask).
 		//
 		// A subtask's description keeps the subtask's own tabs, so it
-		// lands exactly under that subtask's text. A Main task's takes
-		// one tab more than the Main task itself -- owner-chosen, after
-		// seeing both in a real archive note: a Main task's line is
+		// lands exactly under that subtask's text. A Main Task's takes
+		// one tab more than the Main Task itself -- owner-chosen, after
+		// seeing both in a real archive note: a Main Task's line is
 		// short and its description reads better set in at the depth
 		// its subtasks occupy than hanging just two spaces off the
 		// bullet.
@@ -832,8 +832,8 @@ function buildDefaultData() {
 			defaultTaskType: 'main',
 			// Session C, Phase 8: which template Roll Week's new Next
 			// Week uses instead of `blankWeekSkeleton` (wired in
-			// Phase 10) and which Choose Template preselects. `null`
-			// until Phase 10's Choose Template writes it — no template
+			// Phase 10) and which Select as Default preselects. `null`
+			// until Phase 10's Select as Default writes it — no template
 			// is the default on a fresh install or an upgraded one.
 			defaultTemplateId: null,
 		},
@@ -1835,7 +1835,7 @@ class AddTaskModal extends Modal {
 		const typeRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		typeRow.createEl('label', { text: 'Type' });
 		const typeSelect = typeRow.createEl('select', { cls: 'work-tm-select' });
-		typeSelect.createEl('option', { value: 'main', text: 'Main task (bullet)' });
+		typeSelect.createEl('option', { value: 'main', text: 'Main Task (bullet)' });
 		typeSelect.createEl('option', { value: 'sub', text: 'Subtask (checkbox)' });
 		// Phase 4: preselects whichever type `settings.defaultTaskType`
 		// names, rather than relying on option order (which happens to
@@ -2359,7 +2359,7 @@ class TaskMenuModal extends Modal {
 		// `<li>` into a flex row (via that selector's `display: flex`)
 		// and cramming this line and `descRow` side-by-side instead of
 		// stacked. Subtasks (`work-tm-row-sub` on the `<li>`) never hit
-		// this collision, which is why only Main tasks showed it.
+		// this collision, which is why only Main Tasks showed it.
 		rowMain.className = 'work-tm-row-head';
 		li.appendChild(rowMain);
 
@@ -2735,7 +2735,7 @@ class TemplateMenuModal extends Modal {
 		const searchInput = left.createEl('input', {
 			type: 'text',
 			cls: 'work-tm-text-input work-tplm-search',
-			attr: { placeholder: 'Search templates…' },
+			attr: { placeholder: 'Search Templates' },
 		});
 		searchInput.value = this.searchTerm;
 
@@ -2780,7 +2780,7 @@ class TemplateMenuModal extends Modal {
 			templates.sort((a, b) => b.createdAt - a.createdAt);
 		} else if (this.sortMode === 'chosen') {
 			// `lastChosenAt` is `null` for every template until Phase
-			// 10's Choose Template writes it -- sorted last (by name,
+			// 10's Select as Default writes it -- sorted last (by name,
 			// as a stable tiebreak) rather than hidden or treated as
 			// "most recent," per the plan's Phase 9 note.
 			templates.sort((a, b) => {
@@ -2931,41 +2931,51 @@ class TemplateMenuModal extends Modal {
 
 	/**
 	 * Session C, Phase 10: the selected template's own actions — the
-	 * Choose Template / Current Template toggle, and Apply to This Week
-	 * / Apply to Next Week.
+	 * default-template controls, and Apply to This Week / Apply to Next
+	 * Week.
 	 *
-	 * The toggle reads "Current Template" when this template is already
-	 * `settings.defaultTemplateId`, and clicking it then *clears* the
-	 * default rather than rewriting it — that is the only way back to
-	 * "Roll Week starts Next Week blank", which is a state the owner can
-	 * legitimately want again.
+	 * A template that is not `settings.defaultTemplateId` offers "Select
+	 * as Default". The one that is shows an inert "Current Default" status
+	 * button plus a separate "Clear Default" — short of deleting the
+	 * template, the only way back to "Roll Week starts Next Week blank",
+	 * which is a state the owner can legitimately want again.
 	 */
 	renderPreviewActions(parentEl, template) {
 		const actions = parentEl.createDiv({ cls: 'work-tplm-preview-actions' });
 		const isDefault = this.plugin.data.settings.defaultTemplateId === template.id;
 
-		const chooseBtn = actions.createEl('button', {
-			cls: `work-btn ${isDefault ? 'work-btn-primary' : ''}`,
-			text: isDefault ? 'Current Template' : 'Choose Template',
-			attr: {
-				title: isDefault
-					? 'Roll Week builds Next Week from this template — click to clear it'
-					: 'Make Roll Week build Next Week from this template',
-			},
-		});
-		chooseBtn.addEventListener('click', () => {
-			if (isDefault) {
+		if (isDefault) {
+			const currentBtn = actions.createEl('button', {
+				cls: 'work-btn work-btn-selected',
+				text: '✓ Current Default',
+				attr: { title: 'Roll Week builds Next Week from this template' },
+			});
+			currentBtn.disabled = true;
+			const clearBtn = actions.createEl('button', {
+				cls: 'work-btn work-btn-ghost',
+				text: 'Clear Default',
+				attr: { title: 'Make Roll Week start Next Week blank again' },
+			});
+			clearBtn.addEventListener('click', () => {
 				this.plugin.clearDefaultTemplate();
 				new Notice('[work-dashboard] no default template — Next Week will start blank');
-			} else {
+				this.renderList(this.listEl);
+			});
+		} else {
+			const selectBtn = actions.createEl('button', {
+				cls: 'work-btn',
+				text: 'Select as Default',
+				attr: { title: 'Make Roll Week build Next Week from this template' },
+			});
+			selectBtn.addEventListener('click', () => {
 				this.plugin.chooseTemplate(template.id);
 				new Notice(`[work-dashboard] default template is now "${template.name}"`);
-			}
-			// Rebuilds the list too, not just the preview: choosing
-			// stamps `lastChosenAt`, which is exactly what the "recently
-			// chosen" sort orders on.
-			this.renderList(this.listEl);
-		});
+				// Rebuilds the list too, not just the preview: choosing
+				// stamps `lastChosenAt`, which is exactly what the "recently
+				// chosen" sort orders on.
+				this.renderList(this.listEl);
+			});
+		}
 
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			const label = weekKey === 'thisWeek' ? 'This Week' : 'Next Week';
@@ -4945,7 +4955,7 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			.setName('Default task type')
 			.setDesc('Which type Add Task preselects.')
 			.addDropdown((dropdown) => {
-				dropdown.addOption('main', 'Main task (bullet)');
+				dropdown.addOption('main', 'Main Task (bullet)');
 				dropdown.addOption('sub', 'Subtask (checkbox)');
 				dropdown.setValue(settings.defaultTaskType || 'main');
 				dropdown.onChange((value) => {
@@ -5893,7 +5903,7 @@ module.exports = class WorkDashboard extends Plugin {
 	 * every other logged-event timestamp in this file, not a
 	 * date-only string — Phase 9's "date created" sort needs same-day
 	 * entries to still order deterministically. `lastChosenAt` starts
-	 * `null`; Phase 10's Choose Template is the only thing that ever
+	 * `null`; Phase 10's Select as Default is the only thing that ever
 	 * writes it.
 	 */
 	saveWeekAsTemplate(name, week) {
