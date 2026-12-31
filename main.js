@@ -321,18 +321,21 @@ const PRESET_TAG_COLORS = [
 	{ name: 'Orange', color: '#A15A16' },
 ];
 
-/** Builds the swatch list for the Create Tag modal: the Highlightr presets first, then any already-used tag colors not already covered, deduped by color. */
+/** Builds the swatch list for the Create Tag modal: the Highlightr presets first, then any already-used tag colors not already covered. Deduped case-insensitively: `<input type="color">` always reports lowercase hex, so a tag saved from an uppercase preset comes back as a different string for the same color. */
 function buildColorPresetList(existingTags) {
 	const seen = new Set();
 	const list = [];
 	for (const preset of PRESET_TAG_COLORS) {
-		if (seen.has(preset.color)) continue;
-		seen.add(preset.color);
+		const key = preset.color.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
 		list.push({ color: preset.color, label: preset.name });
 	}
 	for (const tag of existingTags || []) {
-		if (!tag.color || seen.has(tag.color)) continue;
-		seen.add(tag.color);
+		if (!tag.color) continue;
+		const key = tag.color.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
 		list.push({ color: tag.color, label: tag.name });
 	}
 	return list;
