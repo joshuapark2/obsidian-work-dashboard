@@ -7214,8 +7214,10 @@ module.exports = class WorkDashboard extends Plugin {
 		this.activeTooltip = null;
 	}
 
-	/** An event's full title, category, and description if it has one. */
+	/** An event's title, category, and description. Nothing for an event without a description: the calendar already shows the rest. */
 	bindEventTooltip(el, event) {
+		const description = (event.description || '').trim();
+		if (!description) return;
 		this.bindTooltip(el, (tooltipEl) => {
 			tooltipEl.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
 
@@ -7223,9 +7225,7 @@ module.exports = class WorkDashboard extends Plugin {
 			const categoryRow = tooltipEl.createDiv({ cls: 'work-calendar-legend-entry' });
 			applyLabelBackground(categoryRow.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
 			categoryRow.createSpan({ text: category.name });
-
-			const description = (event.description || '').trim();
-			if (description) tooltipEl.createDiv({ cls: 'work-text-tooltip-body', text: description });
+			tooltipEl.createDiv({ cls: 'work-text-tooltip-body', text: description });
 		});
 		// The click opens a modal, which the tooltip would sit on top of.
 		el.addEventListener('click', () => this.hideTooltip());
