@@ -22,6 +22,20 @@
 	flex-wrap: wrap;
 }
 
+/* The This Week view dropdown, pushed to the toolbar's right end. */
+.work-tm-select.work-week-view-select {
+	flex: 0 0 auto;
+	margin-left: auto;
+	font-size: var(--font-ui-small);
+	cursor: pointer;
+}
+
+.work-week-view-note {
+	margin-bottom: 0.6em;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
 .work-btn {
 	padding: 0.35em 0.9em;
 	border-radius: var(--radius-s, 4px);

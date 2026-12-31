@@ -1601,19 +1601,45 @@ function weekBoardRowClassForCount(count) {
 	return 'work-week-board-row-single';
 }
 
+/** The This Week board's view choices, in dropdown order. */
+const WEEK_VIEWS = [
+	{ id: 'today', label: 'Today' },
+	{ id: 'three-days', label: '3-Days' },
+	{ id: 'week', label: 'Week' },
+];
+
+/** Where the chosen view is kept on this device, see `WorkDashboard#setWeekView`. */
+const WEEK_VIEW_STORAGE_KEY = 'work-dashboard-week-view';
+
 /**
- * Renders the weekday grid for `week` into `containerEl`. One rule, for
- * any `dayOrder()` length: chunk into rows of three, and stretch the final
- * row to fill the width. Five days give 3/2 — the existing `-row-top` /
+ * Which of `week`'s days a view shows. "3-Days" is today and the next two,
+ * sliding back near the end of the week so there are always three. When
+ * `todayIso` is not one of the week's days (a weekend under Monday-Friday, or
+ * a week not rolled yet), every view shows the whole week.
+ */
+function visibleDayKeys(week, view, todayIso) {
+	const days = dayOrder();
+	const monday = parseIsoDate(week.monday);
+	const today = days.findIndex((dayKey) => formatIsoDate(addDays(monday, dayOffset(dayKey))) === todayIso);
+	if (view === 'week' || today === -1) return days;
+	if (view === 'today') return [days[today]];
+	const start = Math.min(today, days.length - 3);
+	return days.slice(start, start + 3);
+}
+
+/**
+ * Renders the weekday grid for `week` into `containerEl`, showing `days`
+ * (the whole week unless a view narrows it). One rule, for any number of
+ * days: chunk into rows of three, and stretch the final row to fill the
+ * width. Five days give 3/2 — the existing `-row-top` /
  * `-row-bottom` classes, byte-identical to the pre-Phase-8 board. Seven
  * days give 3/3/1, with the last row's single card using the new
  * `-row-single` class (full width, see `styles.css`) — Sunday under
  * `mon-sun`, Saturday under `sun-sat`, which is also the layout's planning
  * day and the widest card, per the plan's design decisions.
  */
-function renderWeekBoard(containerEl, week, plugin, ctx) {
+function renderWeekBoard(containerEl, week, plugin, ctx, days = dayOrder()) {
 	const board = containerEl.createDiv({ cls: 'work-week-board' });
-	const days = dayOrder();
 	for (let i = 0; i < days.length; i += 3) {
 		const rowDays = days.slice(i, i + 3);
 		const row = board.createDiv({ cls: `work-week-board-row ${weekBoardRowClassForCount(rowDays.length)}` });
@@ -5732,6 +5758,10 @@ module.exports = class WorkDashboard extends Plugin {
 		this.weekWidgets = new Set();
 		// Same idea for `work-calendar`; see `refreshCalendarViews`.
 		this.calendarWidgets = new Set();
+		// Which days This Week shows. Kept on this device rather than in
+		// `data.json`, so a phone and a desktop can differ.
+		const savedView = this.app.loadLocalStorage ? this.app.loadLocalStorage(WEEK_VIEW_STORAGE_KEY) : null;
+		this.weekView = WEEK_VIEWS.some((view) => view.id === savedView) ? savedView : 'week';
 
 		// Id hygiene must run before anything calls `nextId` this session
 		// (dry-run import aside, which never writes): seed the counter from
@@ -6629,7 +6659,7 @@ module.exports = class WorkDashboard extends Plugin {
 		return container;
 	}
 
-	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, left to right), label, and board. */
+	/** Renders the This Week widget: toolbar (Roll Week, Undo Last Roll, Task Menu, and the view dropdown at the far right), label, and board. */
 	renderWeekWidget(el, ctx) {
 		if (!this.dashboardFileReady()) {
 			this.renderSettingsPrompt(el, 'dashboard', WORK_LIST_PATH);
@@ -6669,6 +6699,14 @@ module.exports = class WorkDashboard extends Plugin {
 		const taskMenuBtn = toolbar.createEl('button', { cls: 'work-btn', text: 'Task Menu' });
 		taskMenuBtn.addEventListener('click', () => this.openTaskMenu());
 
+		const viewSelect = toolbar.createEl('select', {
+			cls: 'work-tm-select work-week-view-select',
+			attr: { 'aria-label': 'Days shown' },
+		});
+		for (const view of WEEK_VIEWS) viewSelect.createEl('option', { value: view.id, text: view.label });
+		viewSelect.value = this.weekView;
+		viewSelect.addEventListener('change', () => this.setWeekView(viewSelect.value));
+
 		if (!archiveReady) {
 			const banner = container.createDiv({ cls: 'work-dashboard-banner work-dashboard-banner-warning' });
 			banner.setText('[work-dashboard] Roll Week is disabled: set a valid archive note path in Settings → Work Dashboard.');
@@ -6677,7 +6715,21 @@ module.exports = class WorkDashboard extends Plugin {
 		const label = container.createDiv({ cls: 'work-week-label' });
 		label.setText(weekRangeLabel(this.data.thisWeek));
 
-		renderWeekBoard(container, this.data.thisWeek, this, renderCtx);
+		const days = visibleDayKeys(this.data.thisWeek, this.weekView, todayIsoDateLocal());
+		if (this.weekView !== 'week' && days.length === dayOrder().length) {
+			container.createDiv({
+				cls: 'work-week-view-note',
+				text: "Today isn't on this board, so the full week is shown.",
+			});
+		}
+		renderWeekBoard(container, this.data.thisWeek, this, renderCtx, days);
+	}
+
+	/** Changes which days This Week shows and remembers it on this device. */
+	setWeekView(view) {
+		this.weekView = view;
+		if (this.app.saveLocalStorage) this.app.saveLocalStorage(WEEK_VIEW_STORAGE_KEY, view);
+		this.refreshWorkListViews();
 	}
 
 	/** Renders the Next Week widget: board only, no toolbar. */
