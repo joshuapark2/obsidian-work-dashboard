@@ -545,7 +545,7 @@ textarea.work-tm-row-text {
 	font-weight: 600;
 }
 
-/* Tag manager, at the top of the Task Menu modal */
+/* Tag and category managers, at the top of the Task Menu modal */
 
 .work-tm-tag-manager {
 	margin-bottom: 1.2em;
@@ -585,7 +585,7 @@ textarea.work-tm-row-text {
 	font-size: var(--font-ui-small);
 }
 
-/* Color presets, in the Create Tag modal */
+/* Color presets, in the Create Tag and Create Category modals */
 
 .work-tm-color-presets {
 	display: flex;
@@ -637,6 +637,22 @@ textarea.work-tm-row-text {
 	min-width: 10em;
 	text-align: center;
 	color: var(--text-normal);
+}
+
+.work-calendar-legend {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.2em 1em;
+	margin-bottom: 0.6em;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.work-calendar-legend-entry {
+	display: flex;
+	align-items: center;
+	gap: 0.4em;
 }
 
 .work-calendar-weekdays {
@@ -736,6 +752,9 @@ textarea.work-tm-row-text {
 }
 
 .work-calendar-day-list-row {
+	display: flex;
+	align-items: center;
+	gap: 0.5em;
 	padding: 0.4em 0.5em;
 	border-radius: var(--radius-s, 4px);
 	cursor: pointer;

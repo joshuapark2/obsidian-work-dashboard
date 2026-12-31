@@ -341,6 +341,35 @@ function buildColorPresetList(existingTags) {
 	return list;
 }
 
+/** What an event without a category is called. Not stored: it is the absence of a `categoryId`, and it takes the theme's accent color. */
+const DEFAULT_CATEGORY_NAME = 'Default Category';
+const DEFAULT_CATEGORY = Object.freeze({ id: null, name: DEFAULT_CATEGORY_NAME, color: null });
+
+/** Paints `el` with a label color, or with the theme accent for `null` (a category that follows the theme, see `resolveCategory`). */
+function applyLabelBackground(el, color) {
+	el.style.backgroundColor = color || 'var(--interactive-accent)';
+}
+
+/**
+ * The theme's accent color as "#rrggbb", the only form `<input type="color">`
+ * accepts. A theme can define the accent in any CSS color syntax, so it is
+ * painted onto one canvas pixel and read back rather than parsed.
+ */
+function resolveAccentHex() {
+	const probe = document.body.createDiv();
+	applyLabelBackground(probe, null);
+	const css = getComputedStyle(probe).backgroundColor;
+	probe.remove();
+	const canvas = document.createElement('canvas');
+	canvas.width = 1;
+	canvas.height = 1;
+	const pen = canvas.getContext('2d');
+	pen.fillStyle = css;
+	pen.fillRect(0, 0, 1, 1);
+	const [r, g, b] = pen.getImageData(0, 0, 1, 1).data;
+	return `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
 // ---------------------------------------------------------------------------
 // serializer: builds markdown week blocks from the data model.
 // ---------------------------------------------------------------------------
@@ -387,7 +416,7 @@ function applyLabelSelectColor(selectEl, item) {
 /**
  * Wires a <select> of named, colored labels: fills it, tints it, opens the
  * create modal on "+ Create …", and reports every real choice. The one
- * definition of that behavior for every tag dropdown.
+ * definition of that behavior for every tag and category dropdown.
  *
  * - `getItems()` / `getSelectedId()`: read fresh on every refresh, so a
  *   label created elsewhere is picked up.
@@ -431,6 +460,25 @@ function bindTagSelect(selectEl, plugin, { getSelectedId, onSelect }) {
 			new CreateLabelModal(plugin.app, {
 				presets: buildColorPresetList(plugin.data.tags),
 				onSubmit: ({ name, color }) => onCreated(plugin.createOrRestoreTag(name, color)),
+			}).open();
+		},
+		onSelect,
+	});
+}
+
+/** `bindLabelSelect` for calendar categories, used by the event modal. The swatches offer the theme's own color first, and never a color that only a tag uses: tags and categories are independent lists. */
+function bindCategorySelect(selectEl, plugin, { getSelectedId, onSelect }) {
+	bindLabelSelect(selectEl, {
+		getItems: () => plugin.data.categories,
+		getSelectedId,
+		createText: '+ Create Category',
+		noneText: `— ${DEFAULT_CATEGORY_NAME} —`,
+		openCreate: (onCreated) => {
+			new CreateLabelModal(plugin.app, {
+				title: 'Create Category',
+				noun: 'category',
+				presets: [{ color: null, label: 'Default' }, ...buildColorPresetList(plugin.data.categories)],
+				onSubmit: ({ name, color }) => onCreated(plugin.createCategory(name, color)),
 			}).open();
 		},
 		onSelect,
@@ -833,7 +881,14 @@ function weekFromTemplate(template, monday) {
 // an entirely-absent `templates` key, and the existing settings re-merge
 // backfills `defaultTemplateId` into a settings object that already
 // exists on disk — no new migration function needed for either.
-const SCHEMA_VERSION = 8;
+//
+// Bumped to 8 for `lastSaved`, the cross-device sync guard.
+//
+// Bumped to 9 for the top-level `categories` array and the optional
+// per-event `categoryId`. Both self-migrate: the same `Object.assign` merge
+// backfills an absent `categories`, and an event with no `categoryId` is in
+// the Default Category.
+const SCHEMA_VERSION = 9;
 
 /** Builds the first-run default data.json shape: this week and next week, both blank skeletons, plus the heatmap's completion log, retired-tag archive, and settings. */
 function buildDefaultData() {
@@ -845,6 +900,9 @@ function buildDefaultData() {
 		imported: false,
 		tags: [],
 		events: {},
+		// Calendar event categories, `{ id, name, color }` like a tag but a
+		// separate list. A `null` color follows the theme's accent.
+		categories: [],
 		thisWeek: blankWeekSkeleton(thisMonday, ''),
 		nextWeek: blankWeekSkeleton(nextMonday, ''),
 		undo: null,
@@ -1796,8 +1854,10 @@ class TaskDetailsModal extends Modal {
 /**
  * Small modal for naming and coloring a new label. `title` and `noun` (used
  * in the empty-name notice) default to a tag's. `presets` is the swatch list,
- * see `buildColorPresetList`. Calls onSubmit({ name, color }) once, or
- * nothing if cancelled.
+ * see `buildColorPresetList`; one with a `null` color stands for the theme's
+ * accent. The first is preselected. Calls onSubmit({ name, color }) once, or
+ * nothing if cancelled; `color` is `null` only while the accent swatch is the
+ * one selected.
  */
 class CreateLabelModal extends Modal {
 	constructor(app, { title = 'Create Tag', noun = 'tag', presets, onSubmit }) {
@@ -1822,28 +1882,36 @@ class CreateLabelModal extends Modal {
 		const colorInput = colorRow.createEl('input', { type: 'color' });
 
 		const { presets } = this;
-		colorInput.value = presets.length ? presets[0].color : '#5E2222';
+		// Kept beside the input rather than read from it: the input can only
+		// hold a hex value, so on its own it cannot tell "follow the theme"
+		// from a fixed color that happens to match the theme today.
+		let selectedColor = null;
 
 		const presetsRow = contentEl.createDiv({ cls: 'work-tm-color-presets' });
 		const swatchEls = [];
-		const syncSelection = () => {
-			const current = colorInput.value.toLowerCase();
-			swatchEls.forEach((el, i) => el.toggleClass('is-selected', presets[i].color.toLowerCase() === current));
+		const selectColor = (color) => {
+			selectedColor = color;
+			const key = color && color.toLowerCase();
+			swatchEls.forEach((el, i) => {
+				const presetColor = presets[i].color;
+				el.toggleClass('is-selected', (presetColor && presetColor.toLowerCase()) === key);
+			});
+		};
+		const pickPreset = (preset) => {
+			colorInput.value = preset.color || resolveAccentHex();
+			selectColor(preset.color);
 		};
 		presets.forEach((preset) => {
 			const swatch = presetsRow.createEl('button', {
 				cls: 'work-tm-color-swatch',
 				attr: { type: 'button', title: preset.label },
 			});
-			swatch.style.backgroundColor = preset.color;
-			swatch.addEventListener('click', () => {
-				colorInput.value = preset.color;
-				syncSelection();
-			});
+			applyLabelBackground(swatch, preset.color);
+			swatch.addEventListener('click', () => pickPreset(preset));
 			swatchEls.push(swatch);
 		});
-		syncSelection();
-		colorInput.addEventListener('input', syncSelection);
+		pickPreset(presets[0]);
+		colorInput.addEventListener('input', () => selectColor(colorInput.value));
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
@@ -1855,7 +1923,7 @@ class CreateLabelModal extends Modal {
 				new Notice(`[work-dashboard] ${this.noun} name cannot be empty`);
 				return;
 			}
-			this.onSubmit({ name, color: colorInput.value });
+			this.onSubmit({ name, color: selectedColor });
 			this.close();
 		};
 		createBtn.addEventListener('click', submit);
@@ -2079,6 +2147,8 @@ class TaskMenuModal extends Modal {
 		this.contentEl.empty();
 		this.plugin.flushSave();
 		this.plugin.refreshWorkListViews();
+		// A category deleted in here changes chips on the calendar.
+		this.plugin.refreshCalendarViews();
 	}
 
 	/** Restores the last-saved width/height from `settings.taskMenuWidth`/`taskMenuHeight`, if either was ever set. Both start `null` (see `buildDefaultData`), so a fresh install leaves Obsidian's own default modal sizing — driven by the `.work-tm-modal` CSS rule's `width`/`max-width` — untouched. */
@@ -2177,45 +2247,65 @@ class TaskMenuModal extends Modal {
 		this.dayListRegistry = [];
 
 		this.renderTagManager(contentEl);
+		this.renderCategoryManager(contentEl);
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			this.renderWeekSection(contentEl, weekKey);
 		}
 		contentEl.scrollTop = scrollTop;
 	}
 
-	/** Lists every saved tag with its color swatch and a delete button; deleting clears that tag off every task that referenced it. */
+	/** Lists every saved tag; deleting one clears it off every task that referenced it. */
 	renderTagManager(parentEl) {
-		const section = parentEl.createDiv({ cls: 'work-tm-tag-manager' });
-		section.createEl('h3', { text: 'Tags' });
+		this.renderLabelManager(parentEl, {
+			heading: 'Tags',
+			noun: 'tag',
+			items: this.plugin.data.tags,
+			emptyText: 'No tags yet. Create one from any task row or Add Task.',
+			deleteEffect: 'It is removed from every task that currently uses it.',
+			onDelete: (tagId) => this.plugin.deleteTag(tagId),
+		});
+	}
 
-		const tags = this.plugin.data.tags || [];
-		if (!tags.length) {
-			section.createEl('p', {
-				cls: 'work-tm-tag-manager-empty',
-				text: 'No tags yet. Create one from any task row or Add Task.',
-			});
+	/** Lists every saved calendar category; deleting one returns its events to the Default Category. */
+	renderCategoryManager(parentEl) {
+		this.renderLabelManager(parentEl, {
+			heading: 'Categories',
+			noun: 'category',
+			items: this.plugin.data.categories,
+			emptyText: 'No categories yet. Create one from any calendar event.',
+			deleteEffect: `Every event that uses it goes back to ${DEFAULT_CATEGORY_NAME}.`,
+			onDelete: (categoryId) => this.plugin.deleteCategory(categoryId),
+		});
+	}
+
+	/** One manager section: a heading, then each label with its color swatch and a delete button behind a confirm. */
+	renderLabelManager(parentEl, { heading, noun, items, emptyText, deleteEffect, onDelete }) {
+		const section = parentEl.createDiv({ cls: 'work-tm-tag-manager' });
+		section.createEl('h3', { text: heading });
+
+		if (!items || !items.length) {
+			section.createEl('p', { cls: 'work-tm-tag-manager-empty', text: emptyText });
 			return;
 		}
 
 		const list = section.createDiv({ cls: 'work-tm-tag-manager-list' });
-		for (const tag of tags) {
+		for (const item of items) {
 			const row = list.createDiv({ cls: 'work-tm-tag-manager-row' });
-			const swatch = row.createDiv({ cls: 'work-tm-tag-swatch' });
-			swatch.style.backgroundColor = tag.color;
-			row.createSpan({ cls: 'work-tm-tag-manager-name', text: tag.name });
+			applyLabelBackground(row.createDiv({ cls: 'work-tm-tag-swatch' }), item.color);
+			row.createSpan({ cls: 'work-tm-tag-manager-name', text: item.name });
 			const deleteBtn = row.createEl('button', {
 				cls: 'work-btn work-btn-ghost work-tm-delete-btn',
 				text: '✕',
-				attr: { title: `Delete tag "${tag.name}"` },
+				attr: { title: `Delete ${noun} "${item.name}"` },
 			});
 			deleteBtn.addEventListener('click', () => {
 				new ConfirmModal(this.app, {
-					title: 'Delete tag',
-					body: `Delete tag "${tag.name}"? It is removed from every task that currently uses it.`,
+					title: `Delete ${noun}`,
+					body: `Delete ${noun} "${item.name}"? ${deleteEffect}`,
 					confirmText: 'Delete',
 					destructive: true,
 					onConfirm: () => {
-						this.plugin.deleteTag(tag.id);
+						onDelete(item.id);
 						this.render();
 					},
 				}).open();
@@ -3265,7 +3355,13 @@ function formatDisplayDate(dateKey) {
 	return `${WEEKDAY_FULL_NAMES[date.getDay()]}, ${MONTH_NAMES[date.getMonth()]} ${date.getDate()}, ${y}`;
 }
 
-/** Add/edit modal for one event. Title is required; Description is free text. Shows Delete only when editing. Calls `onSaved()` after any save or delete, or nothing on cancel. */
+/** Hover text for an event: its category, then its description if it has one. */
+function eventTooltip(event, category) {
+	const description = (event.description || '').trim();
+	return `Category: ${category.name}${description ? `\n${description}` : ''}`;
+}
+
+/** Add/edit modal for one event. Title is required; Description is free text; Category colors the event on the calendar. Shows Delete only when editing. Calls `onSaved()` after any save or delete, or nothing on cancel. */
 class EventModal extends Modal {
 	constructor(app, plugin, dateKey, existingEvent, onSaved) {
 		super(app);
@@ -3292,6 +3388,17 @@ class EventModal extends Modal {
 		const descInput = descRow.createEl('textarea', { cls: 'work-tm-text-input work-calendar-desc-input' });
 		descInput.value = this.existingEvent ? this.existingEvent.description || '' : '';
 
+		const categoryRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		categoryRow.createEl('label', { text: 'Category' });
+		const categorySelect = categoryRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
+		let categoryId = (this.existingEvent && this.existingEvent.categoryId) || null;
+		bindCategorySelect(categorySelect, this.plugin, {
+			getSelectedId: () => categoryId,
+			onSelect: (id) => {
+				categoryId = id;
+			},
+		});
+
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		if (this.existingEvent) {
 			const deleteBtn = actions.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Delete' });
@@ -3311,9 +3418,9 @@ class EventModal extends Modal {
 				return;
 			}
 			if (this.existingEvent) {
-				this.plugin.updateEvent(this.dateKey, this.existingEvent.id, title, descInput.value);
+				this.plugin.updateEvent(this.dateKey, this.existingEvent.id, title, descInput.value, categoryId);
 			} else {
-				this.plugin.addEvent(this.dateKey, title, descInput.value);
+				this.plugin.addEvent(this.dateKey, title, descInput.value, categoryId);
 			}
 			this.close();
 			if (this.onSaved) this.onSaved();
@@ -3351,7 +3458,10 @@ class DayEventsModal extends Modal {
 		const list = contentEl.createDiv({ cls: 'work-calendar-day-list' });
 		for (const ev of events) {
 			const row = list.createDiv({ cls: 'work-calendar-day-list-row' });
-			row.setText(ev.title);
+			const category = this.plugin.resolveCategory(ev.categoryId);
+			applyLabelBackground(row.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
+			row.createSpan({ text: ev.title });
+			row.setAttribute('title', eventTooltip(ev, category));
 			row.addEventListener('click', () => {
 				new EventModal(this.app, this.plugin, this.dateKey, ev, () => {
 					this.render();
@@ -5309,6 +5419,7 @@ module.exports = class WorkDashboard extends Plugin {
 		// `heatmap` (e.g. hand edited) is still guarded here explicitly.
 		if (!Array.isArray(this.data.completions)) this.data.completions = [];
 		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
+		if (!Array.isArray(this.data.categories)) this.data.categories = [];
 		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
 		// `Object.assign(buildDefaultData(), loaded)` above only replaces
 		// `settings` wholesale when `loaded` lacks that key entirely — a v3
@@ -5361,6 +5472,8 @@ module.exports = class WorkDashboard extends Plugin {
 		// Task Menu closes, instead of rebuilding the whole view and
 		// losing the reader's scroll position; see `registerWeekWidget`.
 		this.weekWidgets = new Set();
+		// Same idea for `work-calendar`; see `refreshCalendarViews`.
+		this.calendarWidgets = new Set();
 
 		// Id hygiene must run before anything calls `nextId` this session
 		// (dry-run import aside, which never writes): seed the counter from
@@ -5512,6 +5625,7 @@ module.exports = class WorkDashboard extends Plugin {
 			migrated.settings = Object.assign(buildDefaultData().settings, incoming.settings || {});
 			if (!Array.isArray(migrated.completions)) migrated.completions = [];
 			if (!Array.isArray(migrated.retiredTags)) migrated.retiredTags = [];
+			if (!Array.isArray(migrated.categories)) migrated.categories = [];
 			if (!migrated.heatmap) migrated.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
 			migrated.schemaVersion = SCHEMA_VERSION;
 			migrated.lastSaved = incomingLastSaved;
@@ -5654,6 +5768,7 @@ module.exports = class WorkDashboard extends Plugin {
 		this.data.schemaVersion = SCHEMA_VERSION;
 		if (!Array.isArray(this.data.completions)) this.data.completions = [];
 		if (!Array.isArray(this.data.retiredTags)) this.data.retiredTags = [];
+		if (!Array.isArray(this.data.categories)) this.data.categories = [];
 		if (!this.data.heatmap) this.data.heatmap = { enabledTagIds: null, colorScheme: 'lime' };
 
 		const notes = payload.notes || {};
@@ -5682,7 +5797,7 @@ module.exports = class WorkDashboard extends Plugin {
 
 	/**
 	 * Raises the module-level `idCounter` to the highest numeric suffix found
-	 * across both weeks, `tags`, `retiredTags`, and `events`, so `nextId`
+	 * across both weeks, `tags`, `retiredTags`, `categories`, and `events`, so `nextId`
 	 * never reissues an id already used in an earlier session — `idCounter`
 	 * itself resets to 0 on every plugin load.
 	 */
@@ -5701,6 +5816,7 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 		for (const tag of this.data.tags || []) consider(tag.id);
 		for (const tag of this.data.retiredTags || []) consider(tag.id);
+		for (const category of this.data.categories || []) consider(category.id);
 		for (const dateKey of Object.keys(this.data.events || {})) {
 			for (const ev of this.data.events[dateKey] || []) consider(ev.id);
 		}
@@ -5916,6 +6032,41 @@ module.exports = class WorkDashboard extends Plugin {
 				for (const item of (week.days || {})[dayKey] || []) {
 					if (item.tagId === tagId) item.tagId = null;
 				}
+			}
+		}
+		this.scheduleSave();
+	}
+
+	/** Looks up a calendar category, falling back to the Default Category for an event with none (or with an id that no longer exists). Always returns the same object for the same category, so callers can compare results. */
+	resolveCategory(categoryId) {
+		return this.data.categories.find((category) => category.id === categoryId) || DEFAULT_CATEGORY;
+	}
+
+	/** Creates a calendar category, with its name capitalized the way a tag's is. Returns `null`, with a Notice, for an empty name or one already in use; "Default Category" counts as in use. */
+	createCategory(rawName, color) {
+		const name = normalizeTagName((rawName || '').trim());
+		if (!name) {
+			new Notice('[work-dashboard] category name cannot be empty');
+			return null;
+		}
+		const lower = name.toLowerCase();
+		const existing = [DEFAULT_CATEGORY, ...this.data.categories].find((c) => c.name.toLowerCase() === lower);
+		if (existing) {
+			new Notice(`[work-dashboard] category "${existing.name}" already exists`);
+			return null;
+		}
+		const category = { id: nextId('c'), name, color };
+		this.data.categories.push(category);
+		this.scheduleSave();
+		return category;
+	}
+
+	/** Deletes a calendar category and returns its events to the Default Category. Nothing is retired the way `deleteTag` retires a tag: no history refers to a category. */
+	deleteCategory(categoryId) {
+		this.data.categories = this.data.categories.filter((category) => category.id !== categoryId);
+		for (const events of Object.values(this.data.events || {})) {
+			for (const ev of events) {
+				if (ev.categoryId === categoryId) delete ev.categoryId;
 			}
 		}
 		this.scheduleSave();
@@ -6291,10 +6442,40 @@ module.exports = class WorkDashboard extends Plugin {
 		const today = new Date();
 		const state = { year: today.getFullYear(), month: today.getMonth() };
 		const rerender = () => this.renderCalendarGrid(container, state, rerender);
+		// Leaves the registry when Obsidian tears the block down, the same
+		// way `registerWeekWidget` does.
+		const child = new MarkdownRenderChild(container);
+		this.calendarWidgets.add(rerender);
+		child.onunload = () => this.calendarWidgets.delete(rerender);
+		ctx.addChild(child);
 		rerender();
 	}
 
-	/** Rebuilds the header (Current Month / ‹ / title / ›), weekday row, and the fixed 42-cell grid for `state.year`/`state.month`. */
+	/** Redraws every live calendar in place, on the month it is already showing. */
+	refreshCalendarViews() {
+		for (const rerender of this.calendarWidgets) rerender();
+	}
+
+	/** Names the color of every category used by an event in the displayed month, Default Category first. Renders nothing for a month with no events. */
+	renderCalendarLegend(container, state) {
+		const monthPrefix = `${state.year}-${pad2(state.month + 1)}-`;
+		const used = new Set();
+		for (const [dateKey, events] of Object.entries(this.data.events || {})) {
+			if (!dateKey.startsWith(monthPrefix)) continue;
+			for (const ev of events) used.add(this.resolveCategory(ev.categoryId));
+		}
+		if (!used.size) return;
+
+		const legend = container.createDiv({ cls: 'work-calendar-legend' });
+		const ordered = [this.resolveCategory(null), ...this.data.categories].filter((category) => used.has(category));
+		for (const category of ordered) {
+			const entry = legend.createDiv({ cls: 'work-calendar-legend-entry' });
+			applyLabelBackground(entry.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
+			entry.createSpan({ text: category.name });
+		}
+	}
+
+	/** Rebuilds the header (Current Month / ‹ / title / ›), category legend, weekday row, and the fixed 42-cell grid for `state.year`/`state.month`. */
 	renderCalendarGrid(container, state, rerender) {
 		container.empty();
 
@@ -6328,6 +6509,8 @@ module.exports = class WorkDashboard extends Plugin {
 			rerender();
 		});
 
+		this.renderCalendarLegend(container, state);
+
 		const weekdayRow = container.createDiv({ cls: 'work-calendar-weekdays' });
 		for (const label of WEEKDAY_SHORT_LABELS) {
 			weekdayRow.createDiv({ cls: 'work-calendar-weekday', text: label });
@@ -6354,6 +6537,9 @@ module.exports = class WorkDashboard extends Plugin {
 		const visible = events.slice(0, MAX_VISIBLE_CHIPS);
 		for (const ev of visible) {
 			const chip = chipsWrap.createDiv({ cls: 'work-calendar-chip', text: ev.title });
+			const category = this.resolveCategory(ev.categoryId);
+			if (category.color) chip.style.backgroundColor = category.color;
+			chip.setAttribute('title', eventTooltip(ev, category));
 			chip.addEventListener('click', (e) => {
 				e.stopPropagation();
 				this.openEventModal(dateKey, ev, rerender);
@@ -6377,20 +6563,23 @@ module.exports = class WorkDashboard extends Plugin {
 		new EventModal(this.app, this, dateKey, existingEvent, onSaved).open();
 	}
 
-	addEvent(dateKey, title, description) {
+	addEvent(dateKey, title, description, categoryId) {
 		if (!this.data.events[dateKey]) this.data.events[dateKey] = [];
 		const event = { id: nextId('e'), title, description };
+		if (categoryId) event.categoryId = categoryId;
 		this.data.events[dateKey].push(event);
 		this.scheduleSave();
 		return event;
 	}
 
-	updateEvent(dateKey, eventId, title, description) {
+	updateEvent(dateKey, eventId, title, description, categoryId) {
 		const list = (this.data.events || {})[dateKey] || [];
 		const ev = list.find((e) => e.id === eventId);
 		if (!ev) return;
 		ev.title = title;
 		ev.description = description;
+		if (categoryId) ev.categoryId = categoryId;
+		else delete ev.categoryId;
 		this.scheduleSave();
 	}
 
