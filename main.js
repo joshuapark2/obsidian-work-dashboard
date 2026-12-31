@@ -3991,7 +3991,7 @@ class DayEventsModal extends Modal {
 			const category = this.plugin.resolveCategory(ev.categoryId);
 			applyLabelBackground(row.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
 			row.createSpan({ text: ev.title });
-			this.plugin.bindEventTooltip(row, ev);
+			this.plugin.bindEventDescription(row, ev);
 			row.addEventListener('click', () => {
 				new EventModal(this.app, this.plugin, this.dateKey, ev, () => {
 					this.render();
@@ -7159,10 +7159,11 @@ module.exports = class WorkDashboard extends Plugin {
 		const events = (this.data.events || {})[dateKey] || [];
 		const visible = events.slice(0, MAX_VISIBLE_CHIPS);
 		for (const ev of visible) {
-			const chip = chipsWrap.createDiv({ cls: 'work-calendar-chip', text: ev.title });
+			const chip = chipsWrap.createDiv({ cls: 'work-calendar-chip' });
+			chip.createSpan({ cls: 'work-calendar-chip-title', text: ev.title });
 			const category = this.resolveCategory(ev.categoryId);
 			if (category.color) chip.style.backgroundColor = category.color;
-			this.bindEventTooltip(chip, ev);
+			this.bindEventDescription(chip, ev);
 			chip.addEventListener('click', (e) => {
 				e.stopPropagation();
 				this.openEventModal(dateKey, ev, rerender);
@@ -7214,10 +7215,11 @@ module.exports = class WorkDashboard extends Plugin {
 		this.activeTooltip = null;
 	}
 
-	/** An event's title, category, and description. Nothing for an event without a description: the calendar already shows the rest. */
-	bindEventTooltip(el, event) {
+	/** Marks an event that has a description with 📝, and shows its title, category, and description on hovering anywhere over `el`. Nothing for an event without one: the calendar already shows the rest. */
+	bindEventDescription(el, event) {
 		const description = (event.description || '').trim();
 		if (!description) return;
+		el.createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
 		this.bindTooltip(el, (tooltipEl) => {
 			tooltipEl.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
 
