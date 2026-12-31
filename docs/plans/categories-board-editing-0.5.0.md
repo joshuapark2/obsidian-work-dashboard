@@ -66,6 +66,8 @@ Append-only, filed in phase order.
 
 **Phase 5 - The hint style stays; the read-only field style goes (correction).** The plan said to remove the "Edit the title or tag from the Task Menu." line "and its style". The line is gone, but its class `.work-td-hint` is also used by a helper line in the Template Menu (`main.js`, the `work-td-hint` element in `TemplateMenuModal`), so removing it would have unstyled that one. The class that did lose its last use is `.work-td-readonly`, the old read-only title and tag display, and it was removed instead. The intent, no dead styles left behind, is unchanged, and no later phase is affected.
 
+**Phase 6 - The Add Task button shrinks to "+" on narrow cards (owner decision at the stop point).** The plan had the full "+ Add Task" label everywhere and said to stop if it squeezed titles. Rendering the real board in headless Chromium with Obsidian's stylesheet showed it fits at 1100px, but at 760px leaves a title 74px, breaking "Meeting(s):" across lines, and at 390px leaves 0px. The owner chose to hide the label when the card itself is 300px wide or less, keeping "+" with an "Add Task" tooltip. Measured after: 129px at 760px, back on one line; the label is unchanged on wider cards. At 390px a title still gets only 6px, because three columns in that width leave almost nothing even without a button. That predates this work and is not addressed here; Phase 7's Today view gives a phone one full-width card.
+
 ## Shape of the change (allowlist)
 
 Repo files:

@@ -106,6 +106,9 @@
 	border-radius: var(--radius-m, 6px);
 	padding: 0.6em 0.75em;
 	min-width: 0;
+	/* A size container so `.work-item-add-label` can respond to the card's
+	   own width, which depends on the row's column count as well as the pane. */
+	container-type: inline-size;
 }
 
 .work-day-card.is-today {
@@ -226,6 +229,31 @@
 	color: var(--text-on-accent);
 	white-space: nowrap;
 	flex-shrink: 0;
+}
+
+/* "+ Add Task" beside a Main Task. Sized to fit within one text line, so a
+   row with it is no taller than a row without. Always visible rather than
+   shown on hover, which a phone does not have. */
+.work-btn.work-item-add-btn {
+	height: auto;
+	padding: 0 0.5em;
+	font-size: 0.75em;
+	line-height: 1.5;
+	color: var(--text-muted);
+	white-space: nowrap;
+	box-shadow: none;
+}
+
+.work-btn.work-item-add-btn:hover {
+	background: var(--interactive-hover);
+	color: var(--text-normal);
+}
+
+/* Below this the full label leaves a three-column card's titles no room. */
+@container (max-width: 300px) {
+	.work-item-add-label {
+		display: none;
+	}
 }
 
 /* Phase 6: Task Menu modal */

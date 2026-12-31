@@ -431,6 +431,8 @@ function applyLabelSelectColor(selectEl, item) {
  *
  * The previous choice is put back as soon as "+ Create …" is picked, so
  * cancelling the modal, or having a name refused, leaves it untouched.
+ *
+ * Returns `refresh`, for a caller that changes the selection itself.
  */
 function bindLabelSelect(selectEl, { getItems, getSelectedId, createText, noneText, openCreate, onSelect }) {
 	const refresh = () => {
@@ -452,11 +454,12 @@ function bindLabelSelect(selectEl, { getItems, getSelectedId, createText, noneTe
 		onSelect(selectEl.value || null, { created: false });
 		refresh();
 	});
+	return refresh;
 }
 
 /** `bindLabelSelect` for tags, shared by the Task Menu row, Add Task, and Task Details. */
 function bindTagSelect(selectEl, plugin, { getSelectedId, onSelect }) {
-	bindLabelSelect(selectEl, {
+	return bindLabelSelect(selectEl, {
 		getItems: () => plugin.data.tags,
 		getSelectedId,
 		createText: '+ Create Tag',
@@ -1528,7 +1531,28 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 			chip.setText(tagName);
 			if (tag && tag.color) chip.style.backgroundColor = tag.color;
 		}
+
+		if (item.type === 'main') {
+			const addBtn = createFirstLineSlot(row).createEl('button', {
+				cls: 'work-btn work-btn-ghost work-item-add-btn',
+				text: '+',
+				attr: { 'aria-label': 'Add Task' },
+			});
+			// Hidden on a narrow card, leaving just the "+" (see styles.css).
+			addBtn.createSpan({ cls: 'work-item-add-label', text: ' Add Task' });
+			addBtn.addEventListener('click', () => openAddTaskBelow(plugin, item.id));
+		}
 	}
+}
+
+/** Opens Add Task for the Main Task `mainItemId` on the board. A Main Task added here takes over as the one the next task goes under, so Add Another Task builds a list top to bottom. */
+function openAddTaskBelow(plugin, mainItemId) {
+	let anchorId = mainItemId;
+	new AddTaskModal(plugin.app, plugin, (draft) => {
+		const added = plugin.insertTaskAfter(anchorId, draft);
+		if (added && added.type === 'main') anchorId = added.id;
+		plugin.refreshWorkListViews();
+	}).open();
 }
 
 /**
@@ -1601,9 +1625,10 @@ function renderWeekBoard(containerEl, week, plugin, ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// task menu: structural editing for both in-flight weeks. All editing lives
-// here, not in the board, so the board stays read-and-check only (Live
-// Preview cannot host interactive structural edits, only this modal can).
+// task menu: structural editing for both in-flight weeks. The board can add,
+// edit, and delete one task at a time through its own small modals (Live
+// Preview cannot host interactive structural edits, only a modal can);
+// reordering, keyboard entry, and undo live only here.
 // ---------------------------------------------------------------------------
 
 // Added after Session D's live verification, on request: Task Menu's own
@@ -1644,6 +1669,14 @@ function clampTaskMenuSize(width, height, viewportWidth, viewportHeight) {
 function autoGrowTextarea(el) {
 	el.style.height = 'auto';
 	el.style.height = `${el.scrollHeight}px`;
+}
+
+/** Builds a live, unchecked task from what `AddTaskModal` submits. */
+function taskFromDraft({ text, type, tagId, description }, indent) {
+	const item = { id: nextId('i'), text, type, indent, tagId: tagId || null };
+	if (type === 'sub') item.done = false;
+	if (description) item.description = description;
+	return item;
 }
 
 /** Finds the contiguous run [startIndex, endIndex) that belongs to the item at startIndex: itself plus every following item with a strictly deeper indent. */
@@ -2012,7 +2045,7 @@ class CreateLabelModal extends Modal {
 	}
 }
 
-/** Small modal for adding a new task to a specific day: title, Main (bullet) or Subtask (checkbox), and for a Subtask an optional tag, including Create Tag inline. */
+/** Small modal for adding a new task to a specific day: title, Main (bullet) or Subtask (checkbox), and for a Subtask an optional tag, including Create Tag inline. Calls `onSubmit(draft)` once per task: Add closes the modal, Add Another Task leaves it open for the next one. */
 class AddTaskModal extends Modal {
 	constructor(app, plugin, onSubmit) {
 		super(app);
@@ -2043,7 +2076,7 @@ class AddTaskModal extends Modal {
 		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		tagRow.createEl('label', { text: 'Tag' });
 		const tagSelect = tagRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
-		bindTagSelect(tagSelect, this.plugin, {
+		const refreshTagSelect = bindTagSelect(tagSelect, this.plugin, {
 			getSelectedId: () => this.selectedTagId,
 			onSelect: (tagId) => {
 				this.selectedTagId = tagId;
@@ -2071,8 +2104,9 @@ class AddTaskModal extends Modal {
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
+		const addAnotherBtn = actions.createEl('button', { cls: 'work-btn', text: 'Add Another Task' });
 		const addBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Add' });
-		const submit = () => {
+		const submitDraft = () => {
 			// An empty title is allowed: a blank week's own skeleton already
 			// carries an empty subtask, and the archive round-trips it.
 			const text = titleInput.value.trim();
@@ -2083,9 +2117,22 @@ class AddTaskModal extends Modal {
 				tagId: typeSelect.value === 'sub' ? this.selectedTagId : null,
 				description: description || undefined,
 			});
+		};
+		const submit = () => {
+			submitDraft();
 			this.close();
 		};
 		addBtn.addEventListener('click', submit);
+		// The type stays: several tasks in a row are usually the same kind.
+		addAnotherBtn.addEventListener('click', () => {
+			submitDraft();
+			titleInput.value = '';
+			descInput.value = '';
+			autoGrowTextarea(descInput);
+			this.selectedTagId = null;
+			refreshTagSelect();
+			titleInput.focus();
+		});
 		titleInput.addEventListener('keydown', (e) => {
 			if (e.key === 'Enter') submit();
 		});
@@ -2519,10 +2566,10 @@ class TaskMenuModal extends Modal {
 		this.renderDayList(list, week.days[dayKey]);
 
 		addBtn.addEventListener('click', () => {
-			new AddTaskModal(this.app, this.plugin, ({ text, type, tagId, description }) => {
+			new AddTaskModal(this.app, this.plugin, (draft) => {
 				const items = week.days[dayKey];
 				let indent = 0;
-				if (type === 'sub') {
+				if (draft.type === 'sub') {
 					let nearestMain = null;
 					for (let i = items.length - 1; i >= 0; i--) {
 						if (items[i].type === 'main') {
@@ -2532,9 +2579,7 @@ class TaskMenuModal extends Modal {
 					}
 					indent = nearestMain ? nearestMain.indent + 1 : 1;
 				}
-				const item = { id: nextId('i'), text, type, indent, tagId: tagId || null };
-				if (type === 'sub') item.done = false;
-				if (description) item.description = description;
+				const item = taskFromDraft(draft, indent);
 				items.push(item);
 				// A brand-new item is never done yet, so this is a no-op today;
 				// it exists so the tag-sync rule stays wired at every place an
@@ -6100,6 +6145,21 @@ module.exports = class WorkDashboard extends Plugin {
 			}
 		}
 		return null;
+	}
+
+	/** Adds a task at the end of a Main Task's chunk: a Subtask becomes its last one, a Main Task follows the whole group. Returns the new task, or `null` with a Notice if the Main Task is gone. */
+	insertTaskAfter(mainItemId, draft) {
+		const found = this.findTask(mainItemId);
+		if (!found) {
+			new Notice('[work-dashboard] that Main Task no longer exists, so the new task was not added');
+			return null;
+		}
+		const { items, index } = found;
+		const { indent } = items[index];
+		const item = taskFromDraft(draft, draft.type === 'sub' ? indent + 1 : indent);
+		items.splice(chunkRange(items, index), 0, item);
+		this.scheduleSave();
+		return item;
 	}
 
 	/**
