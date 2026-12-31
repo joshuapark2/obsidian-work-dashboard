@@ -1887,11 +1887,9 @@ class AddTaskModal extends Modal {
 		cancelBtn.addEventListener('click', () => this.close());
 		const addBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Add' });
 		const submit = () => {
+			// An empty title is allowed: a blank week's own skeleton already
+			// carries an empty subtask, and the archive round-trips it.
 			const text = titleInput.value.trim();
-			if (!text) {
-				new Notice('[work-dashboard] task title cannot be empty');
-				return;
-			}
 			const description = descInput.value.trim();
 			this.onSubmit({
 				text,
@@ -2125,9 +2123,14 @@ class TaskMenuModal extends Modal {
 	 * after any change that needs to show up in more than one place at once
 	 * (a new tag appearing in every day's dropdown and in the tag manager, or
 	 * a deleted tag disappearing from every row that referenced it).
+	 *
+	 * `contentEl` is the scrolling element (`.work-tm-content`), and
+	 * emptying it resets its scroll to the top, so the position is carried
+	 * across the rebuild. On first open it is simply 0.
 	 */
 	render() {
 		const { contentEl } = this;
+		const { scrollTop } = contentEl;
 		contentEl.empty();
 
 		// Maps each day's live items array to its current <ul>, so a cross-day
@@ -2139,6 +2142,7 @@ class TaskMenuModal extends Modal {
 		for (const weekKey of ['thisWeek', 'nextWeek']) {
 			this.renderWeekSection(contentEl, weekKey);
 		}
+		contentEl.scrollTop = scrollTop;
 	}
 
 	/** Lists every saved tag with its color swatch and a delete button; deleting clears that tag off every task that referenced it. */
