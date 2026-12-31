@@ -201,6 +201,13 @@
 	opacity: 0.75;
 }
 
+/* An untitled task's text is an empty box with no height, which left nothing
+   to click. The zero-width space gives it one normal line, so it opens Task
+   Details across its full width like any other row. */
+.work-item-text:empty::before {
+	content: "\200b";
+}
+
 .work-item-text > p {
 	margin: 0;
 	display: inline;
@@ -602,8 +609,12 @@ textarea.work-tm-row-text {
 
 /* Phase 8: calendar widget and event modal */
 
-/* No width cap on `.work-calendar-widget`: it fills the note so its edges
-   line up with the week boards below it. */
+/* No width cap: the calendar fills the note so its edges line up with the
+   week boards below it. It is a size container so `.work-calendar-cell` can
+   scale its height with that width. */
+.work-calendar-widget {
+	container-type: inline-size;
+}
 
 .work-calendar-header {
 	display: flex;
@@ -652,7 +663,10 @@ textarea.work-tm-row-text {
 .work-calendar-cell {
 	background: var(--background-secondary);
 	border-radius: var(--radius-s, 4px);
-	min-height: 5.5em;
+	/* Tracks the calendar's width so a day keeps its proportions in a wide
+	   note instead of flattening into a strip. The floor suits narrow panes,
+	   the ceiling keeps six rows from running too long on a very wide one. */
+	min-height: clamp(5.5em, 11.5cqw, 10em);
 	padding: 0.25em;
 	cursor: pointer;
 	display: flex;

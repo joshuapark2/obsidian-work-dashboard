@@ -51,7 +51,11 @@ Specific to this plan:
 
 ## Deviations
 
-None yet. Append-only, filed in phase order.
+Append-only, filed in phase order.
+
+**Phase 2 - Calendar day height scales with calendar width (owner-requested change).** The plan only removed the width cap and left `.work-calendar-cell` at `min-height: 5.5em`. The owner confirmed live that the edges line up but found each day squished: at 1200px wide a cell measured 170x96, against 107x96 under the old cap. The widget is now a size container and the cell uses `min-height: clamp(5.5em, 11.5cqw, 10em)`, measured at 170x146 at 1200px and unchanged at 760px and below. The width decision stands; later phases are unaffected.
+
+**Phase 3 - Untitled tasks open Task Details from the week board (owner-requested change).** The plan accepted this as a known limitation. After testing, the owner asked for empty titles to be clickable like any other task. The click listener was already attached, but the empty text box measured 0px tall. `.work-item-text:empty::before` now gives it one line of height, measured at 24px with the row height unchanged. This supersedes the `Known limitation` section at the end of this plan.
 
 ## Shape of the change (allowlist)
 
@@ -171,6 +175,6 @@ Verify: md5s match across the repo folder and all three vaults; `gh run list` sh
 
 Stop and ask if: any checklist item fails, the push is rejected, or the release workflow fails.
 
-## Known limitation, not addressed
+## Known limitation (superseded, see the Phase 3 deviation)
 
 An empty title leaves almost nothing to click on the week board, so Task Details can't easily be opened from there. The description can still be edited from the Task Menu. This already applies to today's blank subtasks.
