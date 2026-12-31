@@ -2303,9 +2303,10 @@ class AddTaskModal extends Modal {
 		this.titleEl.setText('Add Task');
 		const { contentEl } = this;
 
-		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
 		titleRow.createEl('label', { text: 'Title' });
-		const titleInput = titleRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		const titleInput = titleRow.createEl('textarea', { cls: 'work-tm-text-input', attr: { rows: '1' } });
+		titleInput.addEventListener('input', () => autoGrowTextarea(titleInput));
 		titleInput.focus();
 
 		const typeRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
@@ -2335,9 +2336,7 @@ class AddTaskModal extends Modal {
 
 		// Phase 6: optional, free-text, carried into the archive as `> `
 		// continuation lines under the task's own line (see
-		// `serializeDayBlock`). A plain `<textarea>`, not this modal's
-		// shared single-line `.work-tm-text-input` — a description is
-		// expected to run longer than a title.
+		// `serializeDayBlock`).
 		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
 		descRow.createEl('label', { text: 'Description' });
 		const descInput = descRow.createEl('textarea', {
@@ -2372,18 +2371,25 @@ class AddTaskModal extends Modal {
 		};
 		addBtn.addEventListener('click', submit);
 		// The type stays: several tasks in a row are usually the same kind.
-		addAnotherBtn.addEventListener('click', () => {
+		const submitAndContinue = () => {
 			submitDraft();
 			titleInput.value = '';
 			descInput.value = '';
-			this.highlighter.refresh(descInput);
 			this.selectedTagId = null;
 			refreshTagSelect();
 			titleInput.focus();
-		});
-		titleInput.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') submit();
-		});
+			this.highlighter.refresh(titleInput);
+			this.highlighter.refresh(descInput);
+		};
+		addAnotherBtn.addEventListener('click', submitAndContinue);
+		// Enter is Add Another Task; Shift+Enter adds a line, as in the Task Menu.
+		const onEnter = (e) => {
+			if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+			e.preventDefault();
+			if (!e.repeat) submitAndContinue(); // holding the key down adds one task, not many
+		};
+		titleInput.addEventListener('keydown', onEnter);
+		descInput.addEventListener('keydown', onEnter);
 	}
 
 	onClose() {

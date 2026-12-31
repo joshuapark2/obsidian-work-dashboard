@@ -68,6 +68,10 @@ Append-only, filed in phase order.
 
 **Phase 6 - The Add Task button shrinks to "+" on narrow cards (owner decision at the stop point).** The plan had the full "+ Add Task" label everywhere and said to stop if it squeezed titles. Rendering the real board in headless Chromium with Obsidian's stylesheet showed it fits at 1100px, but at 760px leaves a title 74px, breaking "Meeting(s):" across lines, and at 390px leaves 0px. The owner chose to hide the label when the card itself is 300px wide or less, keeping "+" with an "Add Task" tooltip. Measured after: 129px at 760px, back on one line; the label is unchanged on wider cards. At 390px a title still gets only 6px, because three columns in that width leave almost nothing even without a button. That predates this work and is not addressed here; Phase 7's Today view gives a phone one full-width card.
 
+**Phase 6 - Enter in Add Task means Add Another Task, and titles can span lines (owner-requested change).** The plan added the Add Another Task button and left Enter as it was: in the title it added the task and closed the modal, and in the description it inserted a line break. After using the modal live, the owner asked for Enter to do the same as Add Another Task, and for Shift+Enter to add a line in the title as it does in the description. Both fields now behave that way, and the title is an auto-growing text box like the one in Task Details. Holding Enter adds one task. The Add button is now the only control that adds and closes. This applies wherever the modal opens, the Task Menu included. Phase 9's README text on the keyboard must cover it.
+
+**Phases 6-8 - Confirmed live by the owner.** Highlighting in Task Details, on the board, in the Task Menu and in Add Task; adding tasks from the board; and the three views with the choice remembered. This clears Phase 8's stop conditions and items 7 to 9 of the Phase 9 checklist, except for the Enter change above, which came out of that check.
+
 ## Shape of the change (allowlist)
 
 Repo files:
