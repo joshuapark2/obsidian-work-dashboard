@@ -1453,7 +1453,8 @@ function stripHighlights(text) {
  * whose text wraps they line up with its first line instead of the middle
  * of the block. The height comes from the row's own line box (see
  * `.work-item-first-line-slot` in styles.css), not a measured offset.
- * Shared by the live board and the Template Menu's read-only preview.
+ * Shared by the live board, the Template Menu's read-only preview, and
+ * calendar events.
  */
 function createFirstLineSlot(rowEl) {
 	return rowEl.createSpan({ cls: 'work-item-first-line-slot' });
@@ -3889,10 +3890,12 @@ class EventModal extends Modal {
 
 		contentEl.createEl('p', { cls: 'work-calendar-modal-date', text: formatDisplayDate(this.dateKey) });
 
-		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
 		titleRow.createEl('label', { text: 'Title' });
-		const titleInput = titleRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
+		const titleInput = titleRow.createEl('textarea', { cls: 'work-tm-text-input', attr: { rows: '1' } });
 		titleInput.value = this.existingEvent ? this.existingEvent.title : '';
+		titleInput.addEventListener('input', () => autoGrowTextarea(titleInput));
+		autoGrowTextarea(titleInput);
 		titleInput.focus();
 
 		const categoryRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
@@ -3946,6 +3949,7 @@ class EventModal extends Modal {
 			descInput.value = '';
 			categoryId = null;
 			refreshCategorySelect();
+			autoGrowTextarea(titleInput);
 			titleInput.focus();
 		};
 		if (!this.existingEvent) {
@@ -3989,8 +3993,8 @@ class DayEventsModal extends Modal {
 		for (const ev of events) {
 			const row = list.createDiv({ cls: 'work-calendar-day-list-row' });
 			const category = this.plugin.resolveCategory(ev.categoryId);
-			applyLabelBackground(row.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
-			row.createSpan({ text: ev.title });
+			applyLabelBackground(createFirstLineSlot(row).createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
+			row.createSpan({ cls: 'work-calendar-day-list-title', text: ev.title });
 			this.plugin.bindEventDescription(row, ev);
 			row.addEventListener('click', () => {
 				new EventModal(this.app, this.plugin, this.dateKey, ev, () => {
@@ -7219,7 +7223,7 @@ module.exports = class WorkDashboard extends Plugin {
 	bindEventDescription(el, event) {
 		const description = (event.description || '').trim();
 		if (!description) return;
-		el.createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
+		createFirstLineSlot(el).createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
 		this.bindTooltip(el, (tooltipEl) => {
 			tooltipEl.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
 

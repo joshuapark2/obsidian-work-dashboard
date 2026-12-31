@@ -781,6 +781,13 @@ textarea.work-tm-row-text {
 	overflow: hidden;
 }
 
+/* An event title can hold line breaks (Shift+Enter in the event modal). */
+.work-calendar-chip-title,
+.work-calendar-day-list-title,
+.work-text-tooltip .work-heatmap-tooltip-date {
+	white-space: pre-wrap;
+}
+
 .work-calendar-chip-more {
 	background: var(--background-modifier-border);
 	color: var(--text-normal);

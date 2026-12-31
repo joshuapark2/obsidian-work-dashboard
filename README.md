@@ -6,7 +6,7 @@ An Obsidian plugin for an interactive weekday task board, a month calendar, a Ro
 
 ### Month calendar
 
-A Sunday-start month calendar rendered right inside a note. Click any day to add, edit, or remove events; each day shows up to a few event chips with a "+N more" overflow. In Add Event, **Enter** saves the event and clears the form for another one on the same day; in Edit Event, it saves and closes.
+A Sunday-start month calendar rendered right inside a note. Click any day to add, edit, or remove events; each day shows up to a few event chips with a "+N more" overflow. In Add Event, **Enter** saves the event and clears the form for another one on the same day; in Edit Event, it saves and closes. **Shift+Enter** adds a line in the title or description.
 
 Give an event a **category** to color it. Categories are separate from task tags and have their own colors, and a legend under the month names the ones in use. Events without one use the Default Category, which follows your theme's accent color. Create a category from any event, and delete one from the Task Menu; its events go back to the default. Events with a description are marked with 📝; hover anywhere on one to read it.
 
