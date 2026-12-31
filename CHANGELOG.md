@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 — 2026-12-31
+
+- The **month calendar now fills the note**, lining up with the week boards, and its days grow taller along with it.
+- On a task that wraps onto several lines, the **checkbox, description marker, and tag now line up with the first line** instead of floating in the middle, on the board and in the Template Menu preview.
+- The Task Menu **keeps your scroll position** when you add a task, undo or redo, create or delete a tag, or apply a template, instead of jumping to the top.
+- **Tasks can be added without a title**, and an untitled task on the board can be clicked to open Task Details like any other.
+- Template Menu: **Choose Template** is now **Select as Default**. The default template shows **✓ Current Default**, with a separate **Clear Default** button to go back to a blank Next Week.
+- Fixed **duplicate color swatches in Create Tag**, where a color already used by a tag was listed and highlighted twice.
+- Label consistency: "Search Templates" and "Main Task".
+
 ## 0.4.0 — 2026-11-28
 
 - Added a **week template library**: save either week as a reusable template, then search, sort, preview, rename, and delete templates in a new Template Menu. **Apply to This Week** offers Replace Including Today, Replace Excluding Today, or Replace Entirely; **Apply to Next Week** offers Replace Entirely, since none of next week has happened yet. Only Replace Entirely touches days already past, and any of them is reversible in one Control+Z. One template can be set as the default, and Roll Week then builds each new Next Week from it instead of a blank week.
