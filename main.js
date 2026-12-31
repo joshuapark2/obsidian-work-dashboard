@@ -9,6 +9,7 @@ const {
 	PluginSettingTab,
 	Setting,
 	AbstractInputSuggest,
+	Platform,
 } = require('obsidian');
 
 /**
@@ -1442,6 +1443,11 @@ function renderItemText(el, text, plugin, ctx) {
 	}
 }
 
+/** `text` without Highlightr's `<mark>` tags, for places that show a title as plain text. */
+function stripHighlights(text) {
+	return (text || '').replace(/<\/?mark\b[^>]*>/g, '');
+}
+
 /**
  * Appends a one-text-line-tall slot to a task row and returns it. The
  * checkbox, description glyph, and tag chip each sit in one, so on a task
@@ -1851,6 +1857,215 @@ class UndoStack {
 }
 
 /**
+ * The part of Obsidian's `Editor` interface that Highlightr uses, over a
+ * plain text box, so its commands can edit a field inside a modal.
+ *
+ * Highlightr computes some positions past the ends of a line or the text
+ * (looking for tags around the selection), so every position is clamped.
+ */
+class TextFieldEditor {
+	constructor(el) {
+		this.el = el;
+	}
+
+	posToOffset({ line, ch }) {
+		const lines = this.el.value.split('\n');
+		if (line < 0) return 0;
+		if (line >= lines.length) return this.el.value.length;
+		const lineStart = lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, 0);
+		return lineStart + Math.max(0, Math.min(ch, lines[line].length));
+	}
+
+	offsetToPos(offset) {
+		const before = this.el.value.slice(0, Math.max(0, offset)).split('\n');
+		return { line: before.length - 1, ch: before[before.length - 1].length };
+	}
+
+	getCursor(side = 'head') {
+		return this.offsetToPos(side === 'from' ? this.el.selectionStart : this.el.selectionEnd);
+	}
+
+	setCursor(pos, ch = 0) {
+		const offset = this.posToOffset(typeof pos === 'number' ? { line: pos, ch } : pos);
+		this.el.setSelectionRange(offset, offset);
+	}
+
+	getSelection() {
+		return this.el.value.slice(this.el.selectionStart, this.el.selectionEnd);
+	}
+
+	getRange(from, to) {
+		return this.el.value.slice(this.posToOffset(from), this.posToOffset(to));
+	}
+
+	replaceSelection(text) {
+		this.write(text, this.el.selectionStart, this.el.selectionEnd);
+	}
+
+	replaceRange(text, from, to = from) {
+		this.write(text, this.posToOffset(from), this.posToOffset(to));
+	}
+
+	/** Edits as if typed, so the field's own undo keeps working and its `input` listeners save the result. Picking a color from the menu takes focus off the field first, hence the `focus`. */
+	write(text, start, end) {
+		this.el.focus();
+		this.el.setSelectionRange(start, end);
+		this.el.ownerDocument.execCommand(text ? 'insertText' : 'delete', false, text);
+	}
+
+	focus() {
+		this.el.focus();
+	}
+
+	hasFocus() {
+		return this.el.ownerDocument.activeElement === this.el;
+	}
+
+	/** Where Highlightr opens its menu: under the field, so the text stays readable. */
+	cursorCoords() {
+		const { left, bottom } = this.el.getBoundingClientRect();
+		return { left, right: left, top: bottom, bottom };
+	}
+}
+
+/** Command ids forwarded from a task field start with this. */
+const HIGHLIGHTR_COMMAND_PREFIX = 'highlightr-plugin:';
+
+/** Whether a keypress is `hotkey` (`{ modifiers, key }`, as Obsidian stores them). `ctx` is what Obsidian passes a scope handler alongside the event. */
+function hotkeyMatches(hotkey, event, ctx) {
+	const mod = Platform.isMacOS ? 'Meta' : 'Ctrl';
+	const wanted = hotkey.modifiers.map((modifier) => (modifier === 'Mod' ? mod : modifier));
+	const pressed = [
+		event.ctrlKey && 'Ctrl',
+		event.metaKey && 'Meta',
+		event.altKey && 'Alt',
+		event.shiftKey && 'Shift',
+	].filter(Boolean);
+	if (wanted.length !== pressed.length || !wanted.every((modifier) => pressed.includes(modifier))) return false;
+	return hotkey.key === ctx.vkey || hotkey.key.toLowerCase() === (ctx.key || '').toLowerCase();
+}
+
+/**
+ * Highlighting for the task title and description fields of one modal.
+ *
+ * Highlightr can't reach these on its own, for two reasons: a modal's
+ * keyboard scope has no parent, so plugin hotkeys never fire while one is
+ * open; and its commands act on Obsidian's active editor, which a text box is
+ * not. So this passes Highlightr's own hotkeys through while a task field has
+ * focus, after presenting that field as the active editor. Without
+ * Highlightr installed there is nothing to pass through, and keys behave as
+ * they always did.
+ *
+ * A text box also can't show color. While a field containing markup is not
+ * being edited, a rendered copy stands in for it. The real field stays in
+ * place, only invisible, so focusing it by any route brings it back.
+ */
+class TaskFieldHighlighter {
+	constructor(modal, plugin) {
+		this.plugin = plugin;
+		this.workspace = plugin.app.workspace;
+		// Field element -> { el, previewEl, rendered }.
+		this.fields = new Map();
+		// What this modal last put in `workspace.activeEditor`.
+		this.activeInfo = null;
+		modal.scope.register(null, null, (event, ctx) => this.handleKey(event, ctx));
+	}
+
+	/** Adds a field that is already in its row; the rendered copy goes right after it. */
+	attach(el) {
+		const previewEl = el.ownerDocument.createElement('div');
+		previewEl.className = `${el.className} work-field-preview`;
+		previewEl.style.display = 'none';
+		el.after(previewEl);
+		el.parentElement.classList.add('has-field-preview');
+		this.fields.set(el, { el, previewEl, rendered: null });
+
+		el.addEventListener('focus', () => this.refresh(el));
+		el.addEventListener('blur', () => this.refreshAfterMenu(el));
+		previewEl.addEventListener('click', (e) => {
+			e.preventDefault(); // a rendered link should open the field, not navigate
+			el.focus();
+			el.setSelectionRange(el.value.length, el.value.length);
+		});
+		this.refresh(el);
+	}
+
+	/** Shows the field or its rendered copy, whichever its focus and current text call for. */
+	refresh(el) {
+		const field = this.fields.get(el);
+		const showPreview = el.ownerDocument.activeElement !== el && needsMarkdownRender(el.value);
+		this.clearRendered(field);
+		el.classList.toggle('is-previewed', showPreview);
+		field.previewEl.style.display = showPreview ? '' : 'none';
+		if (showPreview) {
+			field.rendered = new MarkdownRenderChild(field.previewEl);
+			field.rendered.load();
+			renderItemText(field.previewEl, el.value, this.plugin, field.rendered);
+		} else if (el.tagName === 'TEXTAREA') {
+			autoGrowTextarea(el);
+		}
+	}
+
+	/** `refresh` once no menu is open: clicking a Highlightr color blurs the field, but the color is about to be applied to it. */
+	refreshAfterMenu(el) {
+		if (!this.fields.has(el)) return;
+		if (el.ownerDocument.querySelector('.menu')) {
+			window.setTimeout(() => this.refreshAfterMenu(el), 100);
+			return;
+		}
+		this.refresh(el);
+	}
+
+	clearRendered(field) {
+		if (field.rendered) field.rendered.unload();
+		field.rendered = null;
+		field.previewEl.replaceChildren();
+	}
+
+	/** Forgets fields a redraw has removed. */
+	prune() {
+		for (const [el, field] of this.fields) {
+			if (el.isConnected) continue;
+			this.clearRendered(field);
+			this.fields.delete(el);
+		}
+	}
+
+	/** Runs the Highlightr command bound to this keypress, if any. Returning nothing leaves the key to everything else. */
+	handleKey(event, ctx) {
+		const { commands, hotkeyManager } = this.plugin.app;
+		const el = event.target;
+		if (!this.fields.has(el) || !commands || !hotkeyManager) return undefined;
+		const commandId = Object.keys(commands.commands).find((id) => {
+			if (!id.startsWith(HIGHLIGHTR_COMMAND_PREFIX)) return false;
+			const hotkeys = hotkeyManager.getHotkeys(id) || hotkeyManager.getDefaultHotkeys(id) || [];
+			return hotkeys.some((hotkey) => hotkeyMatches(hotkey, event, ctx));
+		});
+		if (!commandId) return undefined;
+
+		this.activeInfo = {
+			app: this.plugin.app,
+			editor: new TextFieldEditor(el),
+			file: null,
+			hoverPopover: null,
+			getMode: () => 'source',
+		};
+		// Left in place until the modal closes: the menu's colors are
+		// commands of their own, and look the editor up again when clicked.
+		this.workspace.activeEditor = this.activeInfo;
+		commands.executeCommandById(commandId);
+		return false;
+	}
+
+	/** Call when the modal closes. Hands `activeEditor` back, unless something else has taken it since. */
+	unload() {
+		if (this.activeInfo && this.workspace.activeEditor === this.activeInfo) this.workspace.activeEditor = null;
+		for (const field of this.fields.values()) this.clearRendered(field);
+		this.fields.clear();
+	}
+}
+
+/**
  * Phase 7: opened by clicking a board item's own text (`.work-item-text`,
  * see `renderDayItems`). Edits the task's title, description, and (for a
  * Subtask) tag, and can delete it. There is no Cancel/Save pair: title and
@@ -1932,6 +2147,9 @@ class TaskDetailsModal extends Modal {
 			autoGrowTextarea(titleInput);
 			autoGrowTextarea(this.descTextarea);
 		}, 0);
+		this.highlighter = new TaskFieldHighlighter(this, this.plugin);
+		this.highlighter.attach(titleInput);
+		this.highlighter.attach(this.descTextarea);
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const deleteBtn = actions.createEl('button', {
@@ -1951,7 +2169,7 @@ class TaskDetailsModal extends Modal {
 			return;
 		}
 		const { items, index } = found;
-		const title = (items[index].text || '').trim();
+		const title = stripHighlights(items[index].text).trim();
 		const subtaskCount = chunkRange(items, index) - index - 1;
 		const subtasks = subtaskCount ? ` and its ${subtaskCount} Subtask${subtaskCount === 1 ? '' : 's'}` : '';
 		new ConfirmModal(this.app, {
@@ -1975,6 +2193,7 @@ class TaskDetailsModal extends Modal {
 			if (item) item.description = this.descTextarea.value.trim() || undefined;
 			else new Notice('[work-dashboard] this task no longer exists, so its changes were not saved');
 		}
+		this.highlighter.unload();
 		this.contentEl.empty();
 		this.plugin.scheduleSave();
 		// Phase 7: the widget registry rerender, not the old
@@ -2126,6 +2345,9 @@ class AddTaskModal extends Modal {
 			attr: { placeholder: 'Optional', rows: '1' },
 		});
 		descInput.addEventListener('input', () => autoGrowTextarea(descInput));
+		this.highlighter = new TaskFieldHighlighter(this, this.plugin);
+		this.highlighter.attach(titleInput);
+		this.highlighter.attach(descInput);
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
@@ -2154,7 +2376,7 @@ class AddTaskModal extends Modal {
 			submitDraft();
 			titleInput.value = '';
 			descInput.value = '';
-			autoGrowTextarea(descInput);
+			this.highlighter.refresh(descInput);
 			this.selectedTagId = null;
 			refreshTagSelect();
 			titleInput.focus();
@@ -2165,6 +2387,7 @@ class AddTaskModal extends Modal {
 	}
 
 	onClose() {
+		this.highlighter.unload();
 		this.contentEl.empty();
 	}
 }
@@ -2267,6 +2490,7 @@ class TaskMenuModal extends Modal {
 		this.applySavedSize();
 		this.attachResizeHandles();
 		this.attachUndoKeyHandler();
+		this.highlighter = new TaskFieldHighlighter(this, this.plugin);
 		this.render();
 	}
 
@@ -2361,6 +2585,7 @@ class TaskMenuModal extends Modal {
 
 	onClose() {
 		this.detachActiveResizeListeners();
+		this.highlighter.unload();
 		this.contentEl.empty();
 		this.plugin.flushSave();
 		this.plugin.refreshWorkListViews();
@@ -2650,6 +2875,7 @@ class TaskMenuModal extends Modal {
 		// appended, rather than inside `buildTaskRow` itself where the
 		// element is still a detached fragment and would measure 0.
 		listEl.querySelectorAll('textarea').forEach((ta) => autoGrowTextarea(ta));
+		this.highlighter.prune();
 		this.attachListDropZone(listEl, items);
 	}
 
@@ -2819,6 +3045,7 @@ class TaskMenuModal extends Modal {
 			}
 		});
 		rowMain.appendChild(textInput);
+		this.highlighter.attach(textInput);
 
 		// Subtasks only: a Main Task carries no tag, see `taskTagId`.
 		if (item.type === 'sub') {
@@ -2908,6 +3135,7 @@ class TaskMenuModal extends Modal {
 			},
 		});
 		descRow.appendChild(descTextarea);
+		this.highlighter.attach(descTextarea);
 		// Reserves exactly the width of `descToggleBtn` above, so the
 		// textarea ends where the tag select ends instead of running on
 		// under the row's own buttons, and this row's ✕ sits directly
@@ -2934,6 +3162,7 @@ class TaskMenuModal extends Modal {
 			descTextarea.value = '';
 			this.openTextEdit = null;
 			this.applyTextEdit(`${item.id}:description`);
+			this.highlighter.refresh(descTextarea);
 			descOpen = false;
 			applyDescOpenState();
 		});
@@ -3488,7 +3717,7 @@ class TemplateMenuModal extends Modal {
 				checkbox.type = 'checkbox';
 				checkbox.disabled = true;
 			}
-			row.createSpan({ cls: 'work-item-text', text: item.text || '' });
+			row.createSpan({ cls: 'work-item-text', text: stripHighlights(item.text) });
 
 			const tagName = tagNameFor(taskTagId(item), this.plugin.data.tags);
 			if (tagName) {

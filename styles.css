@@ -1569,6 +1569,36 @@ textarea.work-tm-row-text {
 	margin-right: auto;
 }
 
+/* The rendered copy that stands in for a task field with markup while it is
+   not being edited; see `TaskFieldHighlighter`. The field itself is only made
+   invisible, not `display: none`, so it can still take focus. */
+.has-field-preview {
+	position: relative;
+}
+
+.is-previewed {
+	position: absolute;
+	inset: 0 auto auto 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.work-field-preview {
+	min-width: 0;
+	cursor: text;
+	line-height: 1.3;
+	word-break: break-word;
+}
+
+.work-field-preview > p {
+	margin: 0;
+}
+
+/* `autoGrowTextarea` sizes a textarea without its 1px borders; match it, so a row keeps its height when it switches. */
+textarea + .work-field-preview {
+	padding-block: calc(0.3em - 1px);
+}
+
 /* The Template Menu's muted helper line. */
 .work-td-hint {
 	color: var(--text-muted);
