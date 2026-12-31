@@ -321,7 +321,7 @@ const PRESET_TAG_COLORS = [
 	{ name: 'Orange', color: '#A15A16' },
 ];
 
-/** Builds the swatch list for the Create Tag modal: the Highlightr presets first, then any already-used tag colors not already covered. Deduped case-insensitively: `<input type="color">` always reports lowercase hex, so a tag saved from an uppercase preset comes back as a different string for the same color. */
+/** Builds the swatch list for `CreateLabelModal`: the Highlightr presets first, then any already-used tag colors not already covered. Deduped case-insensitively: `<input type="color">` always reports lowercase hex, so a tag saved from an uppercase preset comes back as a different string for the same color. */
 function buildColorPresetList(existingTags) {
 	const seen = new Set();
 	const list = [];
@@ -351,37 +351,90 @@ function tagNameFor(tagId, tags) {
 	return tag ? tag.name : null;
 }
 
-/** Fills a <select> with "+ Create Tag" and "— No tag —" pinned, then one option per tag. Shared by the Task Menu row and the Add Task modal. */
-function populateTagSelect(selectEl, tags, selectedTagId) {
+/** Fills a <select> with its "+ Create …" and "none" options pinned, then one option per item. Only `bindLabelSelect` calls this. */
+function populateLabelSelect(selectEl, items, selectedId, { createText, noneText }) {
 	selectEl.innerHTML = '';
 	const createOpt = document.createElement('option');
 	createOpt.value = '__create__';
-	createOpt.textContent = '+ Create Tag';
+	createOpt.textContent = createText;
 	selectEl.appendChild(createOpt);
 
 	const noneOpt = document.createElement('option');
 	noneOpt.value = '';
-	noneOpt.textContent = '— No tag —';
+	noneOpt.textContent = noneText;
 	selectEl.appendChild(noneOpt);
 
-	for (const tag of tags || []) {
+	for (const item of items || []) {
 		const opt = document.createElement('option');
-		opt.value = tag.id;
-		opt.textContent = tag.name;
+		opt.value = item.id;
+		opt.textContent = item.name;
 		selectEl.appendChild(opt);
 	}
-	selectEl.value = selectedTagId || '';
+	selectEl.value = selectedId || '';
 }
 
-/** Tints a tag <select> with the selected tag's color (left border + faint background), or clears the tint when no tag is selected. */
-function applyTagSelectColor(selectEl, tag) {
-	if (tag && tag.color) {
-		selectEl.style.borderLeft = `4px solid ${tag.color}`;
-		selectEl.style.backgroundColor = `${tag.color}26`;
+/** Tints a label <select> with the selected item's color (left border + faint background), or clears the tint when nothing with a color is selected. */
+function applyLabelSelectColor(selectEl, item) {
+	if (item && item.color) {
+		selectEl.style.borderLeft = `4px solid ${item.color}`;
+		selectEl.style.backgroundColor = `${item.color}26`;
 	} else {
 		selectEl.style.borderLeft = '';
 		selectEl.style.backgroundColor = '';
 	}
+}
+
+/**
+ * Wires a <select> of named, colored labels: fills it, tints it, opens the
+ * create modal on "+ Create …", and reports every real choice. The one
+ * definition of that behavior for every tag dropdown.
+ *
+ * - `getItems()` / `getSelectedId()`: read fresh on every refresh, so a
+ *   label created elsewhere is picked up.
+ * - `openCreate(onCreated)`: opens the create modal and calls
+ *   `onCreated(item)`, with `null` when the name was refused.
+ * - `onSelect(id, { created })`: `id` is `null` for the "none" option.
+ *
+ * The previous choice is put back as soon as "+ Create …" is picked, so
+ * cancelling the modal, or having a name refused, leaves it untouched.
+ */
+function bindLabelSelect(selectEl, { getItems, getSelectedId, createText, noneText, openCreate, onSelect }) {
+	const refresh = () => {
+		const items = getItems() || [];
+		const selectedId = getSelectedId();
+		populateLabelSelect(selectEl, items, selectedId, { createText, noneText });
+		applyLabelSelectColor(selectEl, items.find((item) => item.id === selectedId));
+	};
+	refresh();
+	selectEl.addEventListener('change', () => {
+		if (selectEl.value === '__create__') {
+			selectEl.value = getSelectedId() || '';
+			openCreate((item) => {
+				if (item) onSelect(item.id, { created: true });
+				refresh();
+			});
+			return;
+		}
+		onSelect(selectEl.value || null, { created: false });
+		refresh();
+	});
+}
+
+/** `bindLabelSelect` for tags, shared by the Task Menu row and the Add Task modal. */
+function bindTagSelect(selectEl, plugin, { getSelectedId, onSelect }) {
+	bindLabelSelect(selectEl, {
+		getItems: () => plugin.data.tags,
+		getSelectedId,
+		createText: '+ Create Tag',
+		noneText: '— No Tag —',
+		openCreate: (onCreated) => {
+			new CreateLabelModal(plugin.app, {
+				presets: buildColorPresetList(plugin.data.tags),
+				onSubmit: ({ name, color }) => onCreated(plugin.createOrRestoreTag(name, color)),
+			}).open();
+		},
+		onSelect,
+	});
 }
 
 /**
@@ -1741,20 +1794,22 @@ class TaskDetailsModal extends Modal {
 }
 
 /**
- * Small modal for naming and coloring a new tag. Color presets are the
- * vault's own Highlightr palette plus any already-used tag colors, so new
- * tags visually line up with colors already in use. Calls
- * onSubmit({ name, color }) once, or nothing if cancelled.
+ * Small modal for naming and coloring a new label. `title` and `noun` (used
+ * in the empty-name notice) default to a tag's. `presets` is the swatch list,
+ * see `buildColorPresetList`. Calls onSubmit({ name, color }) once, or
+ * nothing if cancelled.
  */
-class CreateTagModal extends Modal {
-	constructor(app, existingTags, onSubmit) {
+class CreateLabelModal extends Modal {
+	constructor(app, { title = 'Create Tag', noun = 'tag', presets, onSubmit }) {
 		super(app);
-		this.existingTags = existingTags;
+		this.titleText = title;
+		this.noun = noun;
+		this.presets = presets;
 		this.onSubmit = onSubmit;
 	}
 
 	onOpen() {
-		this.titleEl.setText('Create Tag');
+		this.titleEl.setText(this.titleText);
 		const { contentEl } = this;
 
 		const nameRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
@@ -1766,7 +1821,7 @@ class CreateTagModal extends Modal {
 		colorRow.createEl('label', { text: 'Color' });
 		const colorInput = colorRow.createEl('input', { type: 'color' });
 
-		const presets = buildColorPresetList(this.existingTags);
+		const { presets } = this;
 		colorInput.value = presets.length ? presets[0].color : '#5E2222';
 
 		const presetsRow = contentEl.createDiv({ cls: 'work-tm-color-presets' });
@@ -1797,7 +1852,7 @@ class CreateTagModal extends Modal {
 		const submit = () => {
 			const name = nameInput.value.trim();
 			if (!name) {
-				new Notice('[work-dashboard] tag name cannot be empty');
+				new Notice(`[work-dashboard] ${this.noun} name cannot be empty`);
 				return;
 			}
 			this.onSubmit({ name, color: colorInput.value });
@@ -1845,28 +1900,11 @@ class AddTaskModal extends Modal {
 		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		tagRow.createEl('label', { text: 'Tag' });
 		const tagSelect = tagRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
-		const refreshTagSelect = () => {
-			populateTagSelect(tagSelect, this.plugin.data.tags, this.selectedTagId);
-			const tag = (this.plugin.data.tags || []).find((t) => t.id === this.selectedTagId);
-			applyTagSelectColor(tagSelect, tag);
-		};
-		refreshTagSelect();
-		tagSelect.addEventListener('change', () => {
-			if (tagSelect.value === '__create__') {
-				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
-					const tag = this.plugin.createOrRestoreTag(name, color);
-					if (!tag) {
-						tagSelect.value = this.selectedTagId || '';
-						return;
-					}
-					this.selectedTagId = tag.id;
-					refreshTagSelect();
-				}).open();
-				tagSelect.value = this.selectedTagId || '';
-				return;
-			}
-			this.selectedTagId = tagSelect.value || null;
-			refreshTagSelect();
+		bindTagSelect(tagSelect, this.plugin, {
+			getSelectedId: () => this.selectedTagId,
+			onSelect: (tagId) => {
+				this.selectedTagId = tagId;
+			},
 		});
 
 		// Phase 6: optional, free-text, carried into the archive as `> `
@@ -2426,29 +2464,16 @@ class TaskMenuModal extends Modal {
 
 		const tagSelect = document.createElement('select');
 		tagSelect.className = 'work-tm-select work-tm-tag-select';
-		populateTagSelect(tagSelect, this.plugin.data.tags, item.tagId);
-		applyTagSelectColor(tagSelect, (this.plugin.data.tags || []).find((t) => t.id === item.tagId));
-		tagSelect.addEventListener('change', () => {
-			if (tagSelect.value === '__create__') {
-				new CreateTagModal(this.app, this.plugin.data.tags, ({ name, color }) => {
-					const tag = this.plugin.createOrRestoreTag(name, color);
-					if (!tag) {
-						tagSelect.value = item.tagId || '';
-						return;
-					}
-					item.tagId = tag.id;
-					this.plugin.syncCompletionTag(item, item.tagId);
-					// Full rebuild so the new tag also appears in every other
-					// row's dropdown and in the tag manager above.
-					this.render();
-				}).open();
-				tagSelect.value = item.tagId || '';
-				return;
-			}
-			item.tagId = tagSelect.value || null;
-			applyTagSelectColor(tagSelect, (this.plugin.data.tags || []).find((t) => t.id === item.tagId));
-			this.plugin.syncCompletionTag(item, item.tagId);
-			this.plugin.scheduleSave();
+		bindTagSelect(tagSelect, this.plugin, {
+			getSelectedId: () => item.tagId,
+			onSelect: (tagId, { created }) => {
+				item.tagId = tagId;
+				this.plugin.syncCompletionTag(item, item.tagId);
+				this.plugin.scheduleSave();
+				// Full rebuild so the new tag also appears in every other
+				// row's dropdown and in the tag manager above.
+				if (created) this.render();
+			},
 		});
 		rowMain.appendChild(tagSelect);
 
