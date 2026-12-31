@@ -374,6 +374,11 @@ function resolveAccentHex() {
 // serializer: builds markdown week blocks from the data model.
 // ---------------------------------------------------------------------------
 
+/** The tag a task shows and exports: a Subtask's own, and none for a Main Task, which can't be checked off and so has nothing for a tag to count. Read this instead of `item.tagId` wherever a tag is displayed or written out. */
+function taskTagId(item) {
+	return item.type === 'sub' ? item.tagId || null : null;
+}
+
 function tagNameFor(tagId, tags) {
 	if (!tagId) return null;
 	const tag = (tags || []).find((t) => t.id === tagId);
@@ -547,7 +552,7 @@ function serializeDayBlock(dayKey, items, tags) {
 	for (const item of items || []) {
 		const tabs = '\t'.repeat(item.indent + 2);
 		const prefix = item.type === 'sub' ? `- [${item.done ? 'x' : ' '}] ` : '- ';
-		const tagName = tagNameFor(item.tagId, tags);
+		const tagName = tagNameFor(taskTagId(item), tags);
 		const tagSuffix = tagName ? ` (${tagName})` : '';
 		// Phase 4: a Shift+Enter line break inside one task's text is a
 		// literal '\n' in memory (see TaskMenuModal's auto-growing
@@ -637,7 +642,8 @@ function nextId(prefix) {
  * year-less Monday against candidate years (see resolveMonday above).
  *
  * `tags` (existing tag list) is used only to recognize a trailing "(Name)"
- * as a tag reference; unrecognized trailing parens are left as plain text.
+ * on a Subtask as a tag reference; any other trailing parens are left as
+ * plain text.
  */
 function importWeekBlock(lines, tags, anchorDate) {
 	if (!lines.length) throw new Error('importWeekBlock: empty block');
@@ -734,7 +740,9 @@ function importWeekBlock(lines, tags, anchorDate) {
 		let text = isSub ? checkedText : plainText;
 
 		let tagId = null;
-		const tagMatch = text.match(/^(.*) \(([^()]+)\)$/);
+		// Only a Subtask carries a tag, so on a Main Task a trailing
+		// "(Name)" is part of its title and stays there.
+		const tagMatch = isSub ? text.match(/^(.*) \(([^()]+)\)$/) : null;
 		if (tagMatch) {
 			const existingTag = (tags || []).find((t) => t.name === tagMatch[2]);
 			if (existingTag) {
@@ -1321,7 +1329,7 @@ function analyzeLegacyArchive(noteText, tags, anchorDate) {
 				const isSub = checkbox !== undefined;
 				let text = isSub ? checkedText : plainText;
 				let tagId = null;
-				const tagMatch = (text || '').match(/^(.*) \(([^()]+)\)$/);
+				const tagMatch = isSub ? (text || '').match(/^(.*) \(([^()]+)\)$/) : null;
 				if (tagMatch) {
 					const existingTag = (tags || []).find((t) => t.name === tagMatch[2]);
 					if (existingTag) {
@@ -1513,7 +1521,7 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 			glyph.setAttribute('title', 'Has a description');
 		}
 
-		const tagName = tagNameFor(item.tagId, tags);
+		const tagName = tagNameFor(taskTagId(item), tags);
 		if (tagName) {
 			const tag = (tags || []).find((t) => t.id === item.tagId);
 			const chip = createFirstLineSlot(row).createSpan({ cls: 'work-item-tag-chip' });
@@ -1937,7 +1945,7 @@ class CreateLabelModal extends Modal {
 	}
 }
 
-/** Small modal for adding a new task to a specific day: title, Main (bullet) or Subtask (checkbox), and an optional tag, including Create Tag inline. */
+/** Small modal for adding a new task to a specific day: title, Main (bullet) or Subtask (checkbox), and for a Subtask an optional tag, including Create Tag inline. */
 class AddTaskModal extends Modal {
 	constructor(app, plugin, onSubmit) {
 		super(app);
@@ -1974,6 +1982,11 @@ class AddTaskModal extends Modal {
 				this.selectedTagId = tagId;
 			},
 		});
+		const syncTagRow = () => {
+			tagRow.style.display = typeSelect.value === 'sub' ? '' : 'none';
+		};
+		syncTagRow();
+		typeSelect.addEventListener('change', syncTagRow);
 
 		// Phase 6: optional, free-text, carried into the archive as `> `
 		// continuation lines under the task's own line (see
@@ -2000,7 +2013,7 @@ class AddTaskModal extends Modal {
 			this.onSubmit({
 				text,
 				type: typeSelect.value,
-				tagId: this.selectedTagId,
+				tagId: typeSelect.value === 'sub' ? this.selectedTagId : null,
 				description: description || undefined,
 			});
 			this.close();
@@ -2552,20 +2565,23 @@ class TaskMenuModal extends Modal {
 		});
 		rowMain.appendChild(textInput);
 
-		const tagSelect = document.createElement('select');
-		tagSelect.className = 'work-tm-select work-tm-tag-select';
-		bindTagSelect(tagSelect, this.plugin, {
-			getSelectedId: () => item.tagId,
-			onSelect: (tagId, { created }) => {
-				item.tagId = tagId;
-				this.plugin.syncCompletionTag(item, item.tagId);
-				this.plugin.scheduleSave();
-				// Full rebuild so the new tag also appears in every other
-				// row's dropdown and in the tag manager above.
-				if (created) this.render();
-			},
-		});
-		rowMain.appendChild(tagSelect);
+		// Subtasks only: a Main Task carries no tag, see `taskTagId`.
+		if (item.type === 'sub') {
+			const tagSelect = document.createElement('select');
+			tagSelect.className = 'work-tm-select work-tm-tag-select';
+			bindTagSelect(tagSelect, this.plugin, {
+				getSelectedId: () => item.tagId,
+				onSelect: (tagId, { created }) => {
+					item.tagId = tagId;
+					this.plugin.syncCompletionTag(item, item.tagId);
+					this.plugin.scheduleSave();
+					// Full rebuild so the new tag also appears in every other
+					// row's dropdown and in the tag manager above.
+					if (created) this.render();
+				},
+			});
+			rowMain.appendChild(tagSelect);
+		}
 
 		// Phase 6: toggles the description row below. Highlighted
 		// (`is-active`) whenever the item already carries a description,
@@ -3206,7 +3222,7 @@ class TemplateMenuModal extends Modal {
 			}
 			row.createSpan({ cls: 'work-item-text', text: item.text || '' });
 
-			const tagName = tagNameFor(item.tagId, this.plugin.data.tags);
+			const tagName = tagNameFor(taskTagId(item), this.plugin.data.tags);
 			if (tagName) {
 				const tag = (this.plugin.data.tags || []).find((t) => t.id === item.tagId);
 				const chip = createFirstLineSlot(row).createSpan({ cls: 'work-item-tag-chip', text: tagName });
