@@ -1667,7 +1667,10 @@ function moveChunk(sourceItems, startIndex, endIndex, targetItems, targetIndex) 
 }
 
 /** Bound applied to `UndoStack` so a long Task Menu session cannot grow its history unbounded in memory. */
-const UNDO_STACK_MAX_ENTRIES = 50;
+const UNDO_STACK_MAX_ENTRIES = 200;
+
+/** Typing in one Task Menu field with no pause longer than this undoes as a single step. */
+const TEXT_EDIT_PAUSE_MS = 1000;
 
 /**
  * Shared confirm dialog: a title, a body (plain text, or a callback that
@@ -1738,9 +1741,9 @@ class ConfirmModal extends Modal {
 }
 
 /**
- * Tiny linear undo/redo stack for the Task Menu's structural operations —
- * delete row, add task, drag-reorder, convert task type, delete tag, apply
- * template, wired in starting Phase 4. Each pushed entry is a pair of
+ * Tiny linear undo/redo stack for the Task Menu: its structural operations
+ * (delete row, add task, drag-reorder, convert task type, apply template)
+ * and its text edits, in the one order they happened. Each pushed entry is a pair of
  * closures, `{ undo, redo }`, captured by the caller at the moment of the
  * operation; the stack itself holds no knowledge of what changed, only
  * where the cursor sits. `push` drops any redo history past the current
@@ -1758,6 +1761,11 @@ class UndoStack {
 		this.entries.push(entry);
 		if (this.entries.length > UNDO_STACK_MAX_ENTRIES) this.entries.shift();
 		this.cursor = this.entries.length - 1;
+	}
+
+	/** Whether `entry` is the last thing that happened: applied, with nothing after it. */
+	isLatest(entry) {
+		return this.cursor === this.entries.length - 1 && this.entries[this.cursor] === entry;
 	}
 
 	canUndo() {
@@ -2171,6 +2179,12 @@ class TaskMenuModal extends Modal {
 		// three, so a stray Shift+Tab costs nothing. Session-only: closing
 		// the Task Menu makes the conversion final.
 		this.convertedTasks = new Map();
+		// The text field currently on screen for each undo key, see
+		// `bindTextEdits`. A redraw rebinds, so an old undo entry always
+		// reaches the live field rather than a detached one.
+		this.textFields = new Map();
+		// The undo entry that further typing may still extend.
+		this.openTextEdit = null;
 	}
 
 	onOpen() {
@@ -2184,8 +2198,8 @@ class TaskMenuModal extends Modal {
 	}
 
 	/**
-	 * Control+Z / Command+Z undoes the last structural operation;
-	 * +Shift redoes it. Registered on `this.scope` (every `Modal` gets
+	 * Control+Z / Command+Z undoes the last thing done in this menu, text
+	 * or structure; +Shift redoes it. On macOS both keys work. Registered on `this.scope` (every `Modal` gets
 	 * one from Obsidian's `Component` base) rather than a plain
 	 * `addEventListener` on `modalEl` -- Obsidian's own command hotkeys
 	 * (e.g. the editor's built-in undo/redo, also bound to Mod+Z) are
@@ -2197,16 +2211,14 @@ class TaskMenuModal extends Modal {
 	 * that already lets Escape close this modal -- so registering here
 	 * is the only way to reliably win that race.
 	 *
-	 * Skipped entirely while focus is inside an `INPUT` or `TEXTAREA` --
-	 * the browser's own native per-field undo already handles everything
-	 * typed there, including a Shift+Enter line break, and intercepting
-	 * it here would fight that rather than complement it (see the plan's
-	 * design decisions).
+	 * Handled inside text fields too, in place of the browser's own undo:
+	 * Enter and Tab leave the cursor in a field, and the browser's history
+	 * knows nothing about rows and is lost whenever a row is redrawn. See
+	 * ADR-0007.
 	 */
 	attachUndoKeyHandler() {
-		const handleKey = (isRedo) => (e) => {
-			const targetTag = e.target && e.target.tagName;
-			if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return true; // let it fall through to native field undo
+		const handleKey = (isRedo) => () => {
+			this.openTextEdit = null;
 			// Each pushed entry's own `undo`/`redo` closure re-renders
 			// exactly as much as that operation needs -- one day's list
 			// or the whole menu -- rather than uniformly here.
@@ -2214,8 +2226,64 @@ class TaskMenuModal extends Modal {
 			else this.undoStack.undo();
 			return false; // tells Obsidian's keymap to preventDefault + stopPropagation
 		};
-		this.scope.register(['Mod'], 'z', handleKey(false));
-		this.scope.register(['Mod', 'Shift'], 'z', handleKey(true));
+		// `Mod` is Command on macOS and Control elsewhere.
+		for (const modifier of ['Mod', 'Ctrl']) {
+			this.scope.register([modifier], 'z', handleKey(false));
+			this.scope.register([modifier, 'Shift'], 'z', handleKey(true));
+		}
+	}
+
+	/**
+	 * Saves a text field's edits and puts them on the undo stack. `key` names
+	 * the field across redraws; `read`/`write` reach its value in the data;
+	 * `sync`, if given, updates whatever else depends on the text.
+	 */
+	bindTextEdits(el, key, { read, write, sync = () => {} }) {
+		this.textFields.set(key, { el, read, write, sync });
+		el.addEventListener('input', () => this.applyTextEdit(key));
+	}
+
+	/** Records the change between the data and what field `key` now shows. Continuous typing extends one undo step; a new line always gets its own, so undoing Shift+Enter removes just the line break. */
+	applyTextEdit(key) {
+		const { el, read, write, sync } = this.textFields.get(key);
+		const before = read();
+		const after = el.value;
+		if (before === after) return;
+		write(after);
+		this.plugin.scheduleSave();
+		sync();
+
+		const at = Date.now();
+		const caretAfter = el.selectionStart;
+		const addsLine = after.split('\n').length > before.split('\n').length;
+		const open = this.openTextEdit;
+		if (
+			open &&
+			open.key === key &&
+			!addsLine &&
+			at - open.at < TEXT_EDIT_PAUSE_MS &&
+			this.undoStack.isLatest(open)
+		) {
+			Object.assign(open, { after, caretAfter, at });
+			return;
+		}
+
+		const entry = { key, before, after, at, caretAfter, caretBefore: caretAfter - (after.length - before.length) };
+		entry.undo = () => this.restoreText(key, entry.before, entry.caretBefore);
+		entry.redo = () => this.restoreText(key, entry.after, entry.caretAfter);
+		this.undoStack.push(entry);
+		this.openTextEdit = addsLine ? null : entry;
+	}
+
+	/** Undo/redo of a text edit: puts `text` back in the data and in the live field, with the cursor where it was. */
+	restoreText(key, text, caret) {
+		const { el, write, sync } = this.textFields.get(key);
+		write(text);
+		this.plugin.scheduleSave();
+		el.value = text;
+		sync();
+		el.focus();
+		el.setSelectionRange(caret, caret);
 	}
 
 	onClose() {
@@ -2423,9 +2491,11 @@ class TaskMenuModal extends Modal {
 		noteRow.createEl('label', { text: 'Week note' });
 		const noteInput = noteRow.createEl('input', { type: 'text', cls: 'work-tm-text-input' });
 		noteInput.value = week.note || '';
-		noteInput.addEventListener('input', () => {
-			week.note = noteInput.value;
-			this.plugin.scheduleSave();
+		this.bindTextEdits(noteInput, `${weekKey}:note`, {
+			read: () => week.note || '',
+			write: (text) => {
+				week.note = text;
+			},
 		});
 
 		const daysWrap = section.createDiv({ cls: 'work-tm-days' });
@@ -2525,15 +2595,16 @@ class TaskMenuModal extends Modal {
 			items.splice(at, 0, added);
 			this.plugin.scheduleSave();
 			this.refreshDayList(items);
+			this.focusTitle(added, 0);
 		};
 		insert();
-		this.focusTitle(items, added);
 		this.undoStack.push({
 			undo: () => {
 				const index = items.indexOf(added);
 				if (index !== -1) items.splice(index, 1);
 				this.plugin.scheduleSave();
 				this.refreshDayList(items);
+				this.focusTitle(item, item.text.length);
 			},
 			redo: insert,
 		});
@@ -2549,14 +2620,15 @@ class TaskMenuModal extends Modal {
 		const convert = () => {
 			this.setTaskType(items, item, type);
 			this.refreshDayList(items);
+			this.focusTitle(item, selectionStart, selectionEnd);
 		};
 		convert();
-		this.focusTitle(items, item, selectionStart, selectionEnd);
 		this.undoStack.push({
 			undo: () => {
 				this.setTaskType(items, item, previousType);
 				for (const [entry, indent] of previousIndents) entry.indent = indent;
 				this.refreshDayList(items);
+				this.focusTitle(item, selectionStart, selectionEnd);
 			},
 			redo: convert,
 		});
@@ -2605,12 +2677,10 @@ class TaskMenuModal extends Modal {
 	}
 
 	/** Puts the cursor in a task's title, on the row currently showing it. */
-	focusTitle(items, item, selectionStart = 0, selectionEnd = selectionStart) {
-		const { listEl } = this.dayListRegistry.find((entry) => entry.items === items);
-		const row = Array.from(listEl.children).find((li) => li.dataset.itemId === item.id);
-		const titleEl = row.querySelector('.work-tm-row-text');
-		titleEl.focus();
-		titleEl.setSelectionRange(selectionStart, selectionEnd);
+	focusTitle(item, selectionStart, selectionEnd = selectionStart) {
+		const { el } = this.textFields.get(`${item.id}:text`);
+		el.focus();
+		el.setSelectionRange(selectionStart, selectionEnd);
 	}
 
 	buildTaskRow(listEl, items, item) {
@@ -2649,16 +2719,18 @@ class TaskMenuModal extends Modal {
 		// Shift+Enter line break needs one. Plain Enter adds a new task
 		// instead of the textarea's default newline; Shift+Enter is
 		// left alone, so the browser's own default textarea behavior
-		// inserts the break and the existing `input` listener below picks
-		// it up like any other edit.
+		// inserts the break and `bindTextEdits` picks it up like any other
+		// edit.
 		const textInput = document.createElement('textarea');
 		textInput.rows = 1;
 		textInput.className = 'work-tm-text-input work-tm-row-text';
 		textInput.value = item.text;
-		textInput.addEventListener('input', () => {
-			item.text = textInput.value;
-			this.plugin.scheduleSave();
-			autoGrowTextarea(textInput);
+		this.bindTextEdits(textInput, `${item.id}:text`, {
+			read: () => item.text,
+			write: (text) => {
+				item.text = text;
+			},
+			sync: () => autoGrowTextarea(textInput),
 		});
 		textInput.addEventListener('keydown', (e) => {
 			// An input method uses these same keys to confirm a character.
@@ -2749,11 +2821,20 @@ class TaskMenuModal extends Modal {
 		descTextarea.className = 'work-tm-text-input work-tm-description-input';
 		descTextarea.placeholder = 'Description (optional)';
 		descTextarea.value = item.description || '';
-		descTextarea.addEventListener('input', () => {
-			item.description = descTextarea.value || undefined;
-			this.plugin.scheduleSave();
-			descToggleBtn.classList.toggle('is-active', !!item.description);
-			autoGrowTextarea(descTextarea);
+		this.bindTextEdits(descTextarea, `${item.id}:description`, {
+			read: () => item.description || '',
+			write: (text) => {
+				item.description = text || undefined;
+			},
+			sync: () => {
+				descToggleBtn.classList.toggle('is-active', !!item.description);
+				// Undoing "Delete description" brings text back to a closed row.
+				if (item.description && !descOpen) {
+					descOpen = true;
+					applyDescOpenState();
+				}
+				autoGrowTextarea(descTextarea);
+			},
 		});
 		descRow.appendChild(descTextarea);
 		// Reserves exactly the width of `descToggleBtn` above, so the
@@ -2780,9 +2861,8 @@ class TaskMenuModal extends Modal {
 		descDeleteBtn.setAttribute('title', 'Delete description');
 		descDeleteBtn.addEventListener('click', () => {
 			descTextarea.value = '';
-			item.description = undefined;
-			this.plugin.scheduleSave();
-			descToggleBtn.classList.toggle('is-active', false);
+			this.openTextEdit = null;
+			this.applyTextEdit(`${item.id}:description`);
 			descOpen = false;
 			applyDescOpenState();
 		});

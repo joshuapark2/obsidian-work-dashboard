@@ -62,6 +62,8 @@ Specific to this plan:
 
 Append-only, filed in phase order.
 
+**Phase 4 - Control+Z undoes typing and structure in one history (owner-requested change).** The plan kept ADR-0007's split, where undo inside a text field reached only the browser's typing history, and listed that as a known limitation. After using Phase 4 live, the owner asked for Control+Z to undo Enter, Tab and Shift+Enter directly. The Task Menu's text edits now go on `UndoStack` with everything else, and undo works from inside a field, returning the cursor to the task it affected. Literal Control+Z also works on macOS, alongside Command+Z. The history cap rose from 50 to 200 steps because typing now shares it. ADR-0007 is amended. This supersedes the "Command+Z while typing" item under `Known limitations`. Effects on later phases: Phase 8 highlights made in the Task Menu land on this history through the same `input` event, while Add Task and Task Details still rely on native undo; Phase 9's README text on undo must describe one history. The owner also confirmed live that cursor and scroll position hold after a conversion, which clears this phase's stop condition.
+
 **Phase 5 - The hint style stays; the read-only field style goes (correction).** The plan said to remove the "Edit the title or tag from the Task Menu." line "and its style". The line is gone, but its class `.work-td-hint` is also used by a helper line in the Template Menu (`main.js`, the `work-td-hint` element in `TemplateMenuModal`), so removing it would have unstyled that one. The class that did lose its last use is `.work-td-readonly`, the old read-only title and tag display, and it was removed instead. The intent, no dead styles left behind, is unchanged, and no later phase is affected.
 
 ## Shape of the change (allowlist)
@@ -76,6 +78,7 @@ Vaults root (not in any git repo):
 
 - `GLOSSARY.md`: term updates, made in the phase that changes each term.
 - `docs/adr/0006-…md`: one added consequence about converting a Subtask to a Main Task.
+- `docs/adr/0007-…md`: amended for the single Task Menu history (Phase 4 deviation).
 
 Dev vault only: `JP-Plugin-Dev-Vault/.obsidian/plugins/highlightr-plugin/`, copied from the Work vault so Phase 8 can be tested there.
 
