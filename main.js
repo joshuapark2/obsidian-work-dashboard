@@ -1739,7 +1739,7 @@ class ConfirmModal extends Modal {
 
 /**
  * Tiny linear undo/redo stack for the Task Menu's structural operations —
- * delete row, add task, drag-reorder, indent/outdent, delete tag, apply
+ * delete row, add task, drag-reorder, convert task type, delete tag, apply
  * template, wired in starting Phase 4. Each pushed entry is a pair of
  * closures, `{ undo, redo }`, captured by the caller at the moment of the
  * operation; the stack itself holds no knowledge of what changed, only
@@ -2102,10 +2102,16 @@ class TaskMenuModal extends Modal {
 		this.plugin = plugin;
 		this.dragState = null; // { items, startIndex, endIndex }
 		// Phase 4: one undo stack per Task Menu session, covering delete
-		// row, add task, drag-reorder, and indent/outdent -- see the
+		// row, add task, drag-reorder, and converting a task between Main
+		// Task and Subtask -- see the
 		// `UndoStack` doc comment for the full list and why tag delete
 		// and (later) template delete are deliberately not on it.
 		this.undoStack = new UndoStack();
+		// What a Subtask lost when it became a Main Task, by item id:
+		// `{ tagId, done, completion }`. Turning it back restores all
+		// three, so a stray Shift+Tab costs nothing. Session-only: closing
+		// the Task Menu makes the conversion final.
+		this.convertedTasks = new Map();
 	}
 
 	onOpen() {
@@ -2143,10 +2149,8 @@ class TaskMenuModal extends Modal {
 			const targetTag = e.target && e.target.tagName;
 			if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return true; // let it fall through to native field undo
 			// Each pushed entry's own `undo`/`redo` closure re-renders
-			// (or, for indent/outdent, patches the DOM directly) exactly
-			// as much as that operation needs -- not uniformly here, so
-			// an indent/outdent undo doesn't pay a full rebuild and lose
-			// focus on the row being edited.
+			// exactly as much as that operation needs -- one day's list
+			// or the whole menu -- rather than uniformly here.
 			if (isRedo) this.undoStack.redo();
 			else this.undoStack.undo();
 			return false; // tells Obsidian's keymap to preventDefault + stopPropagation
@@ -2436,8 +2440,8 @@ class TaskMenuModal extends Modal {
 	/** Rebuilds a day's row list from scratch. Used for structural changes (add/delete/drag), not for text edits or indent changes. */
 	renderDayList(listEl, items) {
 		listEl.empty();
-		items.forEach((item, index) => {
-			const li = this.buildTaskRow(listEl, items, item, index);
+		items.forEach((item) => {
+			const li = this.buildTaskRow(listEl, items, item);
 			listEl.appendChild(li);
 		});
 		// Phase 4: a `<textarea>`'s `scrollHeight` only reflects its real
@@ -2479,7 +2483,108 @@ class TaskMenuModal extends Modal {
 		return { chunk, removedCompletions };
 	}
 
-	buildTaskRow(listEl, items, item, index) {
+	/**
+	 * Enter in a task's title: adds an empty task of the same type and moves
+	 * the cursor into it. It goes after the task's whole chunk, so a Main
+	 * Task keeps its Subtasks instead of handing them to the new one.
+	 */
+	addTaskBelow(items, item) {
+		const at = chunkRange(items, items.indexOf(item));
+		const added = { id: nextId('i'), text: '', type: item.type, indent: item.indent, tagId: null };
+		if (added.type === 'sub') added.done = false;
+		const insert = () => {
+			items.splice(at, 0, added);
+			this.plugin.scheduleSave();
+			this.refreshDayList(items);
+		};
+		insert();
+		this.focusTitle(items, added);
+		this.undoStack.push({
+			undo: () => {
+				const index = items.indexOf(added);
+				if (index !== -1) items.splice(index, 1);
+				this.plugin.scheduleSave();
+				this.refreshDayList(items);
+			},
+			redo: insert,
+		});
+	}
+
+	/** Tab / Shift+Tab in a task's title: turns a Main Task into a Subtask or back, leaving the cursor where it was. A no-op when the task already is that type. */
+	convertTask(items, item, type, titleEl) {
+		if (item.type === type) return;
+		const previousType = item.type;
+		const start = items.indexOf(item);
+		const previousIndents = items.slice(start, chunkRange(items, start)).map((entry) => [entry, entry.indent]);
+		const { selectionStart, selectionEnd } = titleEl;
+		const convert = () => {
+			this.setTaskType(items, item, type);
+			this.refreshDayList(items);
+		};
+		convert();
+		this.focusTitle(items, item, selectionStart, selectionEnd);
+		this.undoStack.push({
+			undo: () => {
+				this.setTaskType(items, item, previousType);
+				for (const [entry, indent] of previousIndents) entry.indent = indent;
+				this.refreshDayList(items);
+			},
+			redo: convert,
+		});
+	}
+
+	/**
+	 * Changes a task's type in the data. A Main Task can't be checked or
+	 * tagged, so becoming one clears the checkmark, the tag, and the
+	 * completion event (see ADR-0006); `convertedTasks` keeps them for the
+	 * way back.
+	 */
+	setTaskType(items, item, type) {
+		const { completions } = this.plugin.data;
+		if (type === 'main') {
+			// Only imported data nests deeper than a Subtask; keep it one
+			// level below its parent.
+			const start = items.indexOf(item);
+			for (const child of items.slice(start + 1, chunkRange(items, start))) child.indent -= 1;
+
+			const completion = completions.filter((event) => event.itemId === item.id).pop() || null;
+			this.convertedTasks.set(item.id, { tagId: item.tagId, done: item.done, completion });
+			if (completion) {
+				this.plugin.removeCompletion(item);
+				this.plugin.notifyCompletionChange(completion.ts);
+			}
+			item.type = 'main';
+			item.indent = 0;
+			item.tagId = null;
+			delete item.done;
+		} else {
+			const saved = this.convertedTasks.get(item.id) || {};
+			this.convertedTasks.delete(item.id);
+			item.type = 'sub';
+			item.indent = 1;
+			item.done = !!saved.done;
+			// The tag may have been deleted from this same menu meanwhile.
+			// Its completion still comes back: deleting a tag keeps history.
+			const tagExists = (this.plugin.data.tags || []).some((tag) => tag.id === saved.tagId);
+			item.tagId = tagExists ? saved.tagId : null;
+			if (saved.completion) {
+				completions.push(saved.completion);
+				this.plugin.notifyCompletionChange(saved.completion.ts);
+			}
+		}
+		this.plugin.scheduleSave();
+	}
+
+	/** Puts the cursor in a task's title, on the row currently showing it. */
+	focusTitle(items, item, selectionStart = 0, selectionEnd = selectionStart) {
+		const { listEl } = this.dayListRegistry.find((entry) => entry.items === items);
+		const row = Array.from(listEl.children).find((li) => li.dataset.itemId === item.id);
+		const titleEl = row.querySelector('.work-tm-row-text');
+		titleEl.focus();
+		titleEl.setSelectionRange(selectionStart, selectionEnd);
+	}
+
+	buildTaskRow(listEl, items, item) {
 		const li = document.createElement('li');
 		li.className = `work-tm-row work-tm-row-${item.type}`;
 		li.style.paddingLeft = `${item.indent * 1.2}em`;
@@ -2512,8 +2617,8 @@ class TaskMenuModal extends Modal {
 
 		// Phase 4: an auto-growing `<textarea>`, not `<input type="text">`
 		// -- an `input` cannot hold a newline at all, and a task's own
-		// Shift+Enter line break needs one. Plain Enter is suppressed
-		// (textarea's default is to insert a newline); Shift+Enter is
+		// Shift+Enter line break needs one. Plain Enter adds a new task
+		// instead of the textarea's default newline; Shift+Enter is
 		// left alone, so the browser's own default textarea behavior
 		// inserts the break and the existing `input` listener below picks
 		// it up like any other edit.
@@ -2527,40 +2632,18 @@ class TaskMenuModal extends Modal {
 			autoGrowTextarea(textInput);
 		});
 		textInput.addEventListener('keydown', (e) => {
+			// An input method uses these same keys to confirm a character.
+			if (e.isComposing) return;
 			if (e.key === 'Enter' && !e.shiftKey) {
-				// Plain Enter never creates a second item and never
-				// inserts a newline either -- Shift+Enter is the only way
-				// to grow this task's text onto a second line.
+				// Shift+Enter is the way to grow this task's text onto a
+				// second line. A held key must not add a run of tasks.
 				e.preventDefault();
+				if (!e.repeat) this.addTaskBelow(items, item);
 				return;
 			}
 			if (e.key === 'Tab') {
 				e.preventDefault();
-				const prevIndent = index > 0 ? items[index - 1].indent : 0;
-				const prevItemIndent = item.indent;
-				const nextItemIndent = e.shiftKey
-					? Math.max(0, item.indent - 1)
-					: Math.min(item.indent + 1, prevIndent + 1);
-				if (nextItemIndent === prevItemIndent) return;
-				item.indent = nextItemIndent;
-				li.style.paddingLeft = `${item.indent * 1.2}em`;
-				this.plugin.scheduleSave();
-				// Phase 4: patches `li.style.paddingLeft` directly rather
-				// than calling `this.render()`, on both undo and redo, so
-				// repeated Tab/Shift+Tab (or undoing them) never steals
-				// focus out of the textarea mid-type.
-				this.undoStack.push({
-					undo: () => {
-						item.indent = prevItemIndent;
-						li.style.paddingLeft = `${item.indent * 1.2}em`;
-						this.plugin.scheduleSave();
-					},
-					redo: () => {
-						item.indent = nextItemIndent;
-						li.style.paddingLeft = `${item.indent * 1.2}em`;
-						this.plugin.scheduleSave();
-					},
-				});
+				this.convertTask(items, item, e.shiftKey ? 'main' : 'sub', textInput);
 			}
 		});
 		rowMain.appendChild(textInput);
@@ -2796,7 +2879,12 @@ class TaskMenuModal extends Modal {
 	/** Re-renders whichever day's `<ul>` currently backs `itemsArr`, looked up fresh in `dayListRegistry` rather than through a possibly-stale captured `listEl` — a full `render()` rebuilds every day's list element, which would otherwise leave an older undo/redo closure patching a detached node. A no-op if `itemsArr` is no longer registered (the day it belonged to was itself restructured). */
 	refreshDayList(itemsArr) {
 		const entry = this.dayListRegistry.find((e) => e.items === itemsArr);
-		if (entry) this.renderDayList(entry.listEl, itemsArr);
+		if (!entry) return;
+		// The list is briefly shorter while it is rebuilt, which near the
+		// bottom of the menu would pull the scroll position up.
+		const { scrollTop } = this.contentEl;
+		this.renderDayList(entry.listEl, itemsArr);
+		this.contentEl.scrollTop = scrollTop;
 	}
 
 	showDropIndicator(li, before) {
