@@ -60,7 +60,9 @@ Specific to this plan:
 
 ## Deviations
 
-Append-only, filed in phase order. None yet.
+Append-only, filed in phase order.
+
+**Phase 5 - The hint style stays; the read-only field style goes (correction).** The plan said to remove the "Edit the title or tag from the Task Menu." line "and its style". The line is gone, but its class `.work-td-hint` is also used by a helper line in the Template Menu (`main.js`, the `work-td-hint` element in `TemplateMenuModal`), so removing it would have unstyled that one. The class that did lose its last use is `.work-td-readonly`, the old read-only title and tag display, and it was removed instead. The intent, no dead styles left behind, is unchanged, and no later phase is affected.
 
 ## Shape of the change (allowlist)
 

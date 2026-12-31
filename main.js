@@ -454,7 +454,7 @@ function bindLabelSelect(selectEl, { getItems, getSelectedId, createText, noneTe
 	});
 }
 
-/** `bindLabelSelect` for tags, shared by the Task Menu row and the Add Task modal. */
+/** `bindLabelSelect` for tags, shared by the Task Menu row, Add Task, and Task Details. */
 function bindTagSelect(selectEl, plugin, { getSelectedId, onSelect }) {
 	bindLabelSelect(selectEl, {
 		getItems: () => plugin.data.tags,
@@ -1785,44 +1785,65 @@ class UndoStack {
 
 /**
  * Phase 7: opened by clicking a board item's own text (`.work-item-text`,
- * see `renderDayItems`). Title and tag are shown read-only, with a line
- * pointing back at the Task Menu for structural edits — this modal only
- * ever touches `item.description`. There is no Cancel/Save pair: the
- * description is written to `item.description` in `onClose`, which
- * Obsidian calls on every close path (the "Done" button below, Esc, or an
- * outside click alike), matching the plan's "editable and saved on close."
+ * see `renderDayItems`). Edits the task's title, description, and (for a
+ * Subtask) tag, and can delete it. There is no Cancel/Save pair: title and
+ * tag are written as they change, and the description in `onClose`, which
+ * Obsidian calls on every close path (the "Done" button, Esc, or an outside
+ * click alike).
+ *
+ * Holds the task's id, not the task: a sync from another device replaces
+ * every item object in memory, and a write to the old one would be lost.
  */
 class TaskDetailsModal extends Modal {
 	constructor(app, plugin, item) {
 		super(app);
 		this.plugin = plugin;
-		this.item = item;
+		this.itemId = item.id;
+		this.deleted = false;
+	}
+
+	/** The task as it is in memory right now, or `null` if it no longer exists. */
+	currentItem() {
+		const found = this.plugin.findTask(this.itemId);
+		return found && found.items[found.index];
 	}
 
 	onOpen() {
 		this.titleEl.setText('Task Details');
 		const { contentEl } = this;
+		const item = this.currentItem();
 
-		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		const titleRow = contentEl.createDiv({ cls: 'work-tm-field-row work-tm-field-row-description' });
 		titleRow.createEl('label', { text: 'Title' });
-		titleRow.createDiv({ cls: 'work-td-readonly', text: this.item.text || '' });
-
-		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
-		tagRow.createEl('label', { text: 'Tag' });
-		const tagEl = tagRow.createDiv({ cls: 'work-td-readonly' });
-		const tagName = tagNameFor(this.item.tagId, this.plugin.data.tags);
-		if (tagName) {
-			const tag = (this.plugin.data.tags || []).find((t) => t.id === this.item.tagId);
-			const chip = tagEl.createSpan({ cls: 'work-item-tag-chip', text: tagName });
-			if (tag && tag.color) chip.style.backgroundColor = tag.color;
-		} else {
-			tagEl.setText('None');
-		}
-
-		contentEl.createEl('p', {
-			cls: 'work-td-hint',
-			text: 'Edit the title or tag from the Task Menu.',
+		const titleInput = titleRow.createEl('textarea', { cls: 'work-tm-text-input', attr: { rows: '1' } });
+		titleInput.value = item.text || '';
+		titleInput.addEventListener('input', () => {
+			autoGrowTextarea(titleInput);
+			const current = this.currentItem();
+			if (!current) return;
+			current.text = titleInput.value;
+			this.plugin.scheduleSave();
 		});
+		titleInput.addEventListener('keydown', (e) => {
+			// Shift+Enter adds a line, as in the Task Menu.
+			if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) e.preventDefault();
+		});
+
+		if (item.type === 'sub') {
+			const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+			tagRow.createEl('label', { text: 'Tag' });
+			const tagSelect = tagRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
+			bindTagSelect(tagSelect, this.plugin, {
+				getSelectedId: () => taskTagId(this.currentItem() || item),
+				onSelect: (tagId) => {
+					const current = this.currentItem();
+					if (!current) return;
+					current.tagId = tagId;
+					this.plugin.syncCompletionTag(current, tagId);
+					this.plugin.scheduleSave();
+				},
+			});
+		}
 
 		// Same shared single-line-growing textarea idiom as the Task
 		// Menu row's own description field (see `buildTaskRow`), not a
@@ -1833,22 +1854,60 @@ class TaskDetailsModal extends Modal {
 			cls: 'work-tm-text-input work-tm-description-input',
 			attr: { placeholder: 'Optional', rows: '1' },
 		});
-		this.descTextarea.value = this.item.description || '';
+		this.descTextarea.value = item.description || '';
 		this.descTextarea.addEventListener('input', () => autoGrowTextarea(this.descTextarea));
 		this.descTextarea.focus();
 		// `scrollHeight` reads 0 against a still-detached textarea --
 		// deferred one tick past `onOpen`'s synchronous DOM build, the
 		// same reason `renderDayList` sizes the Task Menu's own
-		// description textareas in a pass after they are appended.
-		window.setTimeout(() => autoGrowTextarea(this.descTextarea), 0);
+		// textareas in a pass after they are appended.
+		window.setTimeout(() => {
+			autoGrowTextarea(titleInput);
+			autoGrowTextarea(this.descTextarea);
+		}, 0);
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
+		const deleteBtn = actions.createEl('button', {
+			cls: 'work-btn work-btn-warning work-td-delete-btn',
+			text: 'Delete Task',
+		});
+		deleteBtn.addEventListener('click', () => this.confirmDelete());
 		const doneBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Done' });
 		doneBtn.addEventListener('click', () => this.close());
 	}
 
+	/** Deletes the task, and a Main Task's Subtasks with it, after a confirm: unlike the Task Menu, the board has no undo. */
+	confirmDelete() {
+		const found = this.plugin.findTask(this.itemId);
+		if (!found) {
+			this.close();
+			return;
+		}
+		const { items, index } = found;
+		const title = (items[index].text || '').trim();
+		const subtaskCount = chunkRange(items, index) - index - 1;
+		const subtasks = subtaskCount ? ` and its ${subtaskCount} Subtask${subtaskCount === 1 ? '' : 's'}` : '';
+		new ConfirmModal(this.app, {
+			title: 'Delete Task',
+			body: `Delete ${title ? `"${title}"` : 'this untitled task'}${subtasks}? This can't be undone.`,
+			confirmText: 'Delete',
+			destructive: true,
+			onConfirm: () => {
+				// Looked up again: the day may have changed behind the confirm.
+				const target = this.plugin.findTask(this.itemId);
+				if (target) this.plugin.deleteTaskChunk(target.items, target.index);
+				this.deleted = true;
+				this.close();
+			},
+		}).open();
+	}
+
 	onClose() {
-		this.item.description = this.descTextarea.value.trim() || undefined;
+		if (!this.deleted) {
+			const item = this.currentItem();
+			if (item) item.description = this.descTextarea.value.trim() || undefined;
+			else new Notice('[work-dashboard] this task no longer exists, so its changes were not saved');
+		}
 		this.contentEl.empty();
 		this.plugin.scheduleSave();
 		// Phase 7: the widget registry rerender, not the old
@@ -2454,36 +2513,6 @@ class TaskMenuModal extends Modal {
 	}
 
 	/**
-	 * Splices the chunk starting at `start` out of `items` and clears its
-	 * completion events (Phase 3's rule: a deleted task should not keep
-	 * lighting a heatmap day it no longer exists to justify), notifying
-	 * the heatmap once. Shared by the delete button and the undo stack's
-	 * redo closure so both paths clear completions identically. Returns
-	 * the removed `chunk` and a `removedCompletions` list (`{ itemId,
-	 * tagId, ts }` per cleared event) so a caller building an undo entry
-	 * can replay them later.
-	 */
-	deleteChunkAt(items, start) {
-		const end = chunkRange(items, start);
-		const chunk = items.splice(start, end - start);
-		const removedCompletions = [];
-		let removedTs = null;
-		for (const sub of chunk) {
-			const ts = this.plugin.removeCompletion(sub);
-			if (ts != null) {
-				removedTs = ts;
-				removedCompletions.push({ itemId: sub.id, tagId: sub.tagId, ts });
-			}
-		}
-		this.plugin.scheduleSave();
-		// `notifyCompletionChange` coalesces onto a single animation frame
-		// regardless, so one call after the loop matches that existing
-		// batching idiom.
-		if (removedTs != null) this.plugin.notifyCompletionChange(removedTs);
-		return { chunk, removedCompletions };
-	}
-
-	/**
 	 * Enter in a task's title: adds an empty task of the same type and moves
 	 * the cursor into it. It goes after the task's whole chunk, so a Main
 	 * Task keeps its Subtasks instead of handing them to the new one.
@@ -2682,7 +2711,7 @@ class TaskMenuModal extends Modal {
 		deleteBtn.addEventListener('click', () => {
 			const start = items.indexOf(item);
 			if (start === -1) return;
-			const { chunk, removedCompletions } = this.deleteChunkAt(items, start);
+			const { chunk, removedCompletions } = this.plugin.deleteTaskChunk(items, start);
 			// Phase 4: undo re-inserts the exact same item objects at the
 			// same index and replays their removed completion events
 			// (restoring the heatmap state Phase 3's row-delete cleared);
@@ -2700,7 +2729,7 @@ class TaskMenuModal extends Modal {
 					this.render();
 				},
 				redo: () => {
-					this.deleteChunkAt(items, start);
+					this.plugin.deleteTaskChunk(items, start);
 					this.render();
 				},
 			});
@@ -5982,6 +6011,48 @@ module.exports = class WorkDashboard extends Plugin {
 		return null;
 	}
 
+	/** Finds a live task by id in either week: `{ items, index }`, its day's array and its place in it, or `null` once it is gone. */
+	findTask(itemId) {
+		for (const weekKey of ['thisWeek', 'nextWeek']) {
+			for (const items of Object.values(this.data[weekKey].days)) {
+				const index = items.findIndex((item) => item.id === itemId);
+				if (index !== -1) return { items, index };
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Splices the chunk starting at `start` out of `items` and clears its
+	 * completion events (Phase 3's rule: a deleted task should not keep
+	 * lighting a heatmap day it no longer exists to justify), notifying
+	 * the heatmap once. Shared by the Task Menu's delete button, its undo
+	 * stack's redo closure, and Task Details, so every path clears
+	 * completions identically. Returns
+	 * the removed `chunk` and a `removedCompletions` list (`{ itemId,
+	 * tagId, ts }` per cleared event) so a caller building an undo entry
+	 * can replay them later.
+	 */
+	deleteTaskChunk(items, start) {
+		const end = chunkRange(items, start);
+		const chunk = items.splice(start, end - start);
+		const removedCompletions = [];
+		let removedTs = null;
+		for (const sub of chunk) {
+			const ts = this.removeCompletion(sub);
+			if (ts != null) {
+				removedTs = ts;
+				removedCompletions.push({ itemId: sub.id, tagId: sub.tagId, ts });
+			}
+		}
+		this.scheduleSave();
+		// `notifyCompletionChange` coalesces onto a single animation frame
+		// regardless, so one call after the loop matches that existing
+		// batching idiom.
+		if (removedTs != null) this.notifyCompletionChange(removedTs);
+		return { chunk, removedCompletions };
+	}
+
 	/**
 	 * Keeps an already-done item's completion event tracking its current
 	 * tag while the task is still live: changing the tag rewrites the
@@ -6001,13 +6072,15 @@ module.exports = class WorkDashboard extends Plugin {
 				break;
 			}
 		}
+		const ts = idx !== -1 ? list[idx].ts : Date.now();
 		if (newTagId) {
 			if (idx !== -1) list[idx].tagId = newTagId;
-			else list.push({ ts: Date.now(), tagId: newTagId, itemId: item.id });
+			else list.push({ ts, tagId: newTagId, itemId: item.id });
 		} else if (idx !== -1) {
 			list.splice(idx, 1);
 		}
 		this.scheduleSave();
+		this.notifyCompletionChange(ts);
 	}
 
 	/**
@@ -6260,7 +6333,7 @@ module.exports = class WorkDashboard extends Plugin {
 	 * cleared, which is Phase 3's rule applied unchanged — a task that no
 	 * longer exists should not light a heatmap day — and the returned
 	 * snapshot carries enough to put them back, exactly as
-	 * `TaskMenuModal#deleteChunkAt`'s own undo entry does for a deleted
+	 * the Task Menu's own `deleteTaskChunk` undo entry does for a deleted
 	 * row. Pass that snapshot to `restoreWeekSnapshot` to undo the whole
 	 * apply in one step.
 	 */

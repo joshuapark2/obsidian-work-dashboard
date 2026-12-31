@@ -1519,16 +1519,12 @@ textarea.work-tm-row-text {
 	margin: 1em 0;
 }
 
-/* Session C, Phase 7: TaskDetailsModal's read-only title/tag display. */
-.work-td-readonly {
-	flex: 1;
-	min-width: 0;
-	padding: 0.3em 0.1em;
-	color: var(--text-normal);
-	white-space: pre-wrap;
-	word-break: break-word;
+/* TaskDetailsModal: Delete Task sits at the far left, away from Done. */
+.work-td-delete-btn {
+	margin-right: auto;
 }
 
+/* The Template Menu's muted helper line. */
 .work-td-hint {
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
