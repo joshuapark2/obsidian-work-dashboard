@@ -3871,12 +3871,6 @@ function formatDisplayDate(dateKey) {
 	return `${WEEKDAY_FULL_NAMES[date.getDay()]}, ${MONTH_NAMES[date.getMonth()]} ${date.getDate()}, ${y}`;
 }
 
-/** Hover text for an event: its category, then its description if it has one. */
-function eventTooltip(event, category) {
-	const description = (event.description || '').trim();
-	return `Category: ${category.name}${description ? `\n${description}` : ''}`;
-}
-
 /** Add/edit modal for one event. Title is required; Description is free text; Category colors the event on the calendar. Shows Delete only when editing. Calls `onSaved()` after any save or delete, or nothing on cancel. */
 class EventModal extends Modal {
 	constructor(app, plugin, dateKey, existingEvent, onSaved) {
@@ -3899,11 +3893,6 @@ class EventModal extends Modal {
 		titleInput.value = this.existingEvent ? this.existingEvent.title : '';
 		titleInput.focus();
 
-		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
-		descRow.createEl('label', { text: 'Description' });
-		const descInput = descRow.createEl('textarea', { cls: 'work-tm-text-input work-calendar-desc-input' });
-		descInput.value = this.existingEvent ? this.existingEvent.description || '' : '';
-
 		const categoryRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		categoryRow.createEl('label', { text: 'Category' });
 		const categorySelect = categoryRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
@@ -3914,6 +3903,11 @@ class EventModal extends Modal {
 				categoryId = id;
 			},
 		});
+
+		const descRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
+		descRow.createEl('label', { text: 'Description' });
+		const descInput = descRow.createEl('textarea', { cls: 'work-tm-text-input work-calendar-desc-input' });
+		descInput.value = this.existingEvent ? this.existingEvent.description || '' : '';
 
 		const actions = contentEl.createDiv({ cls: 'work-tm-modal-actions' });
 		if (this.existingEvent) {
@@ -3969,6 +3963,7 @@ class DayEventsModal extends Modal {
 	render() {
 		const { contentEl } = this;
 		contentEl.empty();
+		this.plugin.hideEventTooltip(); // the row it belongs to is gone
 
 		const events = (this.plugin.data.events || {})[this.dateKey] || [];
 		const list = contentEl.createDiv({ cls: 'work-calendar-day-list' });
@@ -3977,7 +3972,7 @@ class DayEventsModal extends Modal {
 			const category = this.plugin.resolveCategory(ev.categoryId);
 			applyLabelBackground(row.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
 			row.createSpan({ text: ev.title });
-			row.setAttribute('title', eventTooltip(ev, category));
+			this.plugin.bindEventTooltip(row, ev);
 			row.addEventListener('click', () => {
 				new EventModal(this.app, this.plugin, this.dateKey, ev, () => {
 					this.render();
@@ -7047,7 +7042,10 @@ module.exports = class WorkDashboard extends Plugin {
 		// way `registerWeekWidget` does.
 		const child = new MarkdownRenderChild(container);
 		this.calendarWidgets.add(rerender);
-		child.onunload = () => this.calendarWidgets.delete(rerender);
+		child.onunload = () => {
+			this.calendarWidgets.delete(rerender);
+			this.hideEventTooltip();
+		};
 		ctx.addChild(child);
 		rerender();
 	}
@@ -7079,6 +7077,7 @@ module.exports = class WorkDashboard extends Plugin {
 	/** Rebuilds the header (Current Month / ‹ / title / ›), category legend, weekday row, and the fixed 42-cell grid for `state.year`/`state.month`. */
 	renderCalendarGrid(container, state, rerender) {
 		container.empty();
+		this.hideEventTooltip(); // the chip it belongs to is gone
 
 		const header = container.createDiv({ cls: 'work-calendar-header' });
 		const currentBtn = header.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Current Month' });
@@ -7140,7 +7139,7 @@ module.exports = class WorkDashboard extends Plugin {
 			const chip = chipsWrap.createDiv({ cls: 'work-calendar-chip', text: ev.title });
 			const category = this.resolveCategory(ev.categoryId);
 			if (category.color) chip.style.backgroundColor = category.color;
-			chip.setAttribute('title', eventTooltip(ev, category));
+			this.bindEventTooltip(chip, ev);
 			chip.addEventListener('click', (e) => {
 				e.stopPropagation();
 				this.openEventModal(dateKey, ev, rerender);
@@ -7158,6 +7157,36 @@ module.exports = class WorkDashboard extends Plugin {
 		}
 
 		cell.addEventListener('click', () => this.openEventModal(dateKey, null, rerender));
+	}
+
+	/** Shows `event`'s details while the pointer is over `el`. A click hides them, so they never sit on top of the modal it opens. */
+	bindEventTooltip(el, event) {
+		el.addEventListener('mouseenter', () => this.showEventTooltip(el, event));
+		el.addEventListener('mouseleave', () => this.hideEventTooltip());
+		el.addEventListener('click', () => this.hideEventTooltip());
+	}
+
+	/** The heatmap's tooltip, filled with an event's full title, category, and description if it has one. */
+	showEventTooltip(el, event) {
+		this.hideEventTooltip();
+		const tooltip = el.ownerDocument.body.createDiv({ cls: 'work-heatmap-tooltip work-event-tooltip' });
+		this.eventTooltipEl = tooltip;
+		tooltip.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
+
+		const category = this.resolveCategory(event.categoryId);
+		const categoryRow = tooltip.createDiv({ cls: 'work-calendar-legend-entry' });
+		applyLabelBackground(categoryRow.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
+		categoryRow.createSpan({ text: category.name });
+
+		const description = (event.description || '').trim();
+		if (description) tooltip.createDiv({ cls: 'work-event-tooltip-description', text: description });
+
+		this.positionHeatmapTooltip(tooltip, el);
+	}
+
+	hideEventTooltip() {
+		if (this.eventTooltipEl) this.eventTooltipEl.remove();
+		this.eventTooltipEl = null;
 	}
 
 	openEventModal(dateKey, existingEvent, onSaved) {

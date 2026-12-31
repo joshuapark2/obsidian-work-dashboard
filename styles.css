@@ -1401,6 +1401,26 @@ textarea.work-tm-row-text {
 	white-space: nowrap;
 }
 
+/* The same tooltip on a calendar event. Wider, because a description is prose rather than a list of counts. */
+.work-event-tooltip {
+	max-width: 22em;
+	overflow-wrap: anywhere;
+}
+
+.work-event-tooltip .work-calendar-legend-entry {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.work-event-tooltip-description {
+	margin-top: 0.4em;
+	padding-top: 0.4em;
+	border-top: 1px solid var(--background-modifier-border);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-normal);
+	white-space: pre-wrap;
+}
+
 /* Phase 9: stats line (daily average, days active, longest/current streak) */
 
 .work-heatmap-stats {
