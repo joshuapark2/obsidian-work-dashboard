@@ -90,6 +90,8 @@ Append-only, filed in phase order.
 
 **Phases 6-8 - Confirmed live by the owner.** Highlighting in Task Details, on the board, in the Task Menu and in Add Task; adding tasks from the board; and the three views with the choice remembered. This clears Phase 8's stop conditions and items 7 to 9 of the Phase 9 checklist, except for the Enter change above, which came out of that check.
 
+**Phase 9 - Live check accepted by the owner.** The owner tested each phase in the dev vault as it landed, asked for the changes logged above, and approved the release, including the push and the tag, after the last of them.
+
 ## Shape of the change (allowlist)
 
 Repo files:

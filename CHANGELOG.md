@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-12-31
+
+- Added **calendar event categories**, each with its own name and color, separate from task tags. A legend under the month names the ones in use. Create one while adding or editing an event, and delete it from the Task Menu. Existing events use the Default Category and look the same as before.
+- **Hover over an event** to read its description, or over **📝** on the board to read a task's.
+- Added **+ Add Task** beside every Main Task on the board. On a narrow card it shrinks to **+**.
+- **Task Details can now edit the title and tag**, and delete the task after a confirmation.
+- Added a **Today / 3-Days / Week** dropdown to the This Week board. Each device remembers its own choice.
+- **Keyboard entry in the Task Menu**: Enter adds a task, Tab turns a Main Task into a Subtask, and Shift+Tab turns a Subtask into a Main Task.
+- **Undo in the Task Menu now covers typing too**, in one history with task changes, and works while the cursor is in a field. On macOS, Control+Z works as well as Command+Z.
+- **Highlightr works in task titles and descriptions**, in Task Details, Add Task, and the Task Menu.
+- Added **Add Another Task** and **Add Another Event**, which save and clear the form for the next one.
+- **Enter does more in forms**: it adds and keeps going in Add Task and Add Event, and saves and closes in Task Details and Edit Event. Add Task used to close on Enter. Shift+Enter adds a line in task titles and in any description.
+- **Main Tasks no longer have tags**, since they can't be checked off. A tag already on one is no longer shown or archived.
+- Changing the tag on a checked task now updates the heatmap right away.
+- "No tag" is now "No Tag".
+- `schemaVersion` bumped to 9 (a top-level `categories` list and an optional `categoryId` per event; an older file migrates automatically).
+
 ## 0.4.1 — 2026-12-31
 
 - The **month calendar now fills the note**, lining up with the week boards, and its days grow taller along with it.

@@ -6,21 +6,43 @@ An Obsidian plugin for an interactive weekday task board, a month calendar, a Ro
 
 ### Month calendar
 
-A Sunday-start month calendar rendered right inside a note. Click any day to add, edit, or remove events; each day shows up to a few event chips with a "+N more" overflow.
+A Sunday-start month calendar rendered right inside a note. Click any day to add, edit, or remove events; each day shows up to a few event chips with a "+N more" overflow. In Add Event, **Enter** saves the event and clears the form for another one on the same day; in Edit Event, it saves and closes.
+
+Give an event a **category** to color it. Categories are separate from task tags and have their own colors, and a legend under the month names the ones in use. Events without one use the Default Category, which follows your theme's accent color. Create a category from any event, and delete one from the Task Menu; its events go back to the default. Hover over an event that has a description to read it.
 
 <!-- screenshot: docs/screenshots/calendar.png -->
 
 ### Weekday task board
 
-A This Week / Next Week board with real checkboxes, drag-and-drop between days, tags with their own colors, and a Task Menu for quickly adding or moving items. Roll Week archives the finished week and advances both boards by one. The board supports three layouts — Monday-Friday, Sunday-Saturday, or Monday-Sunday — chosen in Settings.
+A This Week / Next Week board with real checkboxes, drag-and-drop between days, tags with their own colors, and a Task Menu for quickly adding or moving items. Roll Week archives the finished week and advances both boards by one. The board supports three layouts — Monday-Friday, Sunday-Saturday, or Monday-Sunday — chosen in Settings. **Main Tasks** are plain bullets that group the work under them; **Subtasks** have the checkbox and can carry a tag.
 
-Inside the Task Menu, **Control+Z** (**Command+Z** on macOS) undoes structural changes — a deleted row, an added task, a drag-reorder, an indent — and Control+Shift+Z redoes them. **Shift+Enter** in a task's title puts a line break inside that one task rather than creating a second one, so a task can read over two lines and still carry a single checkbox. Tag names are capitalized consistently on creation, a duplicate name is refused instead of silently created twice, and re-creating a tag you previously deleted restores it along with its heatmap history.
+You can do most things right on the board:
+
+- **+ Add Task** beside a Main Task adds a Subtask at the end of its group, or a new Main Task after it. In Add Task, **Enter** adds the task and keeps the window open for the next one.
+- **Click a task's text** to open Task Details, where you can edit its title, tag, and description, or delete it. Enter saves and closes.
+- The dropdown above This Week switches between **Today**, **3-Days** (today and the next two, within the week), and **Week**. Each device remembers its own choice.
+
+The Task Menu is built for the keyboard. With the cursor in a task's title:
+
+| Key | What it does |
+|---|---|
+| Enter | Adds a task below: a Subtask under a Subtask, or a Main Task after a Main Task's whole group |
+| Tab | Turns a Main Task into a Subtask |
+| Shift+Tab | Turns a Subtask into a Main Task, which clears its checkmark, tag, and heatmap entry. Tab brings them back until you close the Task Menu |
+| Shift+Enter | Adds a line inside the same task, which keeps its single checkbox |
+| Control+Z, or Command+Z on macOS | Undoes typing and task changes alike, in the order you made them. Add Shift to redo |
+
+Tag names are capitalized consistently on creation, a duplicate name is refused instead of silently created twice, and re-creating a tag you previously deleted restores it along with its heatmap history.
 
 <!-- screenshot: docs/screenshots/board.png -->
 
 ### Task descriptions
 
-Any task can carry an optional description — longer context that shouldn't crowd the task's own line. Add one from the Task Menu row's ✎ button or from Add Task, or **click a task's text on the board** to open Task Details, where the description is editable and the title and tag are shown read-only. Tasks that have a description are marked on the board with a 📝 glyph. Descriptions travel into the archive note alongside their task when you Roll Week.
+Any task can carry an optional description — longer context that shouldn't crowd the task's own line. Add one from the Task Menu row's ✎ button, from Add Task, or from Task Details. Tasks that have a description are marked on the board with 📝; hover over it to read the description. Descriptions travel into the archive note alongside their task when you Roll Week.
+
+### Highlighting
+
+If you use the [Highlightr](https://github.com/chetachiezikeuzor/Highlightr-Plugin) community plugin, it works in task titles and descriptions too. Select some text in Task Details, Add Task, or the Task Menu and press the hotkey you've set for Highlightr. Highlighted titles show their color on the board. While you're editing a field you see the `<mark>` tags; click elsewhere to see the color. Highlighting needs a keyboard, so on a phone you can see highlights but not add them.
 
 ### Week templates
 
