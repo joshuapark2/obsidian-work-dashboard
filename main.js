@@ -477,7 +477,7 @@ function bindTagSelect(selectEl, plugin, { getSelectedId, onSelect }) {
 
 /** `bindLabelSelect` for calendar categories, used by the event modal. The swatches offer the theme's own color first, and never a color that only a tag uses: tags and categories are independent lists. */
 function bindCategorySelect(selectEl, plugin, { getSelectedId, onSelect }) {
-	bindLabelSelect(selectEl, {
+	return bindLabelSelect(selectEl, {
 		getItems: () => plugin.data.categories,
 		getSelectedId,
 		createText: '+ Create Category',
@@ -1424,7 +1424,7 @@ function needsMarkdownRender(text) {
 	return MARKDOWN_HINT_RE.test(text || '');
 }
 
-/** Renders `text` into `el`: MarkdownRenderer only when markdown syntax is present, else plain textContent. */
+/** Renders `text` into `el`: MarkdownRenderer only when markdown syntax is present, else plain textContent. Returns the render's promise in the first case. */
 function renderItemText(el, text, plugin, ctx) {
 	if (needsMarkdownRender(text)) {
 		const child = new MarkdownRenderChild(el);
@@ -1436,10 +1436,10 @@ function renderItemText(el, text, plugin, ctx) {
 		// force the same hard break the plain-text fast path below gets
 		// for free from `.work-item-text`'s `white-space: pre-wrap`.
 		const rendered = (text || '').replace(/\n/g, '<br>\n');
-		MarkdownRenderer.render(plugin.app, rendered, el, WORK_LIST_PATH, child);
-	} else {
-		el.setText(text || '');
+		return MarkdownRenderer.render(plugin.app, rendered, el, WORK_LIST_PATH, child);
 	}
+	el.setText(text || '');
+	return undefined;
 }
 
 /** `text` without Highlightr's `<mark>` tags, for places that show a title as plain text. */
@@ -1523,10 +1523,12 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 		// when nothing is expanded to show it (unlike the Task Menu
 		// row's own toggle button, there is no open/closed state here --
 		// the board has no equivalent of the Task Menu's inline
-		// description row to toggle).
+		// description row to toggle). Hovering it shows the description.
 		if (item.description) {
 			const glyph = createFirstLineSlot(row).createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
-			glyph.setAttribute('title', 'Has a description');
+			plugin.bindTooltip(glyph, (tooltipEl, component) =>
+				renderItemText(tooltipEl.createDiv({ cls: 'work-text-tooltip-body' }), item.description, plugin, component)
+			);
 		}
 
 		const tagName = tagNameFor(taskTagId(item), tags);
@@ -3871,7 +3873,7 @@ function formatDisplayDate(dateKey) {
 	return `${WEEKDAY_FULL_NAMES[date.getDay()]}, ${MONTH_NAMES[date.getMonth()]} ${date.getDate()}, ${y}`;
 }
 
-/** Add/edit modal for one event. Title is required; Description is free text; Category colors the event on the calendar. Shows Delete only when editing. Calls `onSaved()` after any save or delete, or nothing on cancel. */
+/** Add/edit modal for one event. Title is required; Description is free text; Category colors the event on the calendar. Shows Delete only when editing, and Add Another Event only when adding. Calls `onSaved()` after any save or delete, or nothing on cancel. */
 class EventModal extends Modal {
 	constructor(app, plugin, dateKey, existingEvent, onSaved) {
 		super(app);
@@ -3897,7 +3899,7 @@ class EventModal extends Modal {
 		categoryRow.createEl('label', { text: 'Category' });
 		const categorySelect = categoryRow.createEl('select', { cls: 'work-tm-select work-tm-tag-select' });
 		let categoryId = (this.existingEvent && this.existingEvent.categoryId) || null;
-		bindCategorySelect(categorySelect, this.plugin, {
+		const refreshCategorySelect = bindCategorySelect(categorySelect, this.plugin, {
 			getSelectedId: () => categoryId,
 			onSelect: (id) => {
 				categoryId = id;
@@ -3920,25 +3922,42 @@ class EventModal extends Modal {
 		}
 		const cancelBtn = actions.createEl('button', { cls: 'work-btn', text: 'Cancel' });
 		cancelBtn.addEventListener('click', () => this.close());
-		const saveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Save' });
-		const submit = () => {
+		/** Returns false, leaving the modal as it is, when there is no title. */
+		const save = () => {
 			const title = titleInput.value.trim();
 			if (!title) {
 				new Notice('[work-dashboard] event title cannot be empty');
-				return;
+				return false;
 			}
 			if (this.existingEvent) {
 				this.plugin.updateEvent(this.dateKey, this.existingEvent.id, title, descInput.value, categoryId);
 			} else {
 				this.plugin.addEvent(this.dateKey, title, descInput.value, categoryId);
 			}
-			this.close();
 			if (this.onSaved) this.onSaved();
+			return true;
 		};
-		saveBtn.addEventListener('click', submit);
-		titleInput.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') submit();
-		});
+		const saveAndClose = () => {
+			if (save()) this.close();
+		};
+		const saveAndContinue = () => {
+			if (!save()) return;
+			titleInput.value = '';
+			descInput.value = '';
+			categoryId = null;
+			refreshCategorySelect();
+			titleInput.focus();
+		};
+		if (!this.existingEvent) {
+			const addAnotherBtn = actions.createEl('button', { cls: 'work-btn', text: 'Add Another Event' });
+			addAnotherBtn.addEventListener('click', saveAndContinue);
+		}
+		const saveBtn = actions.createEl('button', { cls: 'work-btn work-btn-primary', text: 'Save' });
+		saveBtn.addEventListener('click', saveAndClose);
+		// As with tasks: Enter keeps adding when adding, and finishes when editing.
+		const onEnter = this.existingEvent ? saveAndClose : saveAndContinue;
+		onPlainEnter(titleInput, onEnter);
+		onPlainEnter(descInput, onEnter);
 	}
 
 	onClose() {
@@ -3963,7 +3982,7 @@ class DayEventsModal extends Modal {
 	render() {
 		const { contentEl } = this;
 		contentEl.empty();
-		this.plugin.hideEventTooltip(); // the row it belongs to is gone
+		this.plugin.hideTooltip(); // the row it belongs to is gone
 
 		const events = (this.plugin.data.events || {})[this.dateKey] || [];
 		const list = contentEl.createDiv({ cls: 'work-calendar-day-list' });
@@ -7005,13 +7024,17 @@ module.exports = class WorkDashboard extends Plugin {
 			rerender: () => {
 				if (pass) child.removeChild(pass);
 				container.empty();
+				this.hideTooltip();
 				pass = new MarkdownRenderChild(container);
 				child.addChild(pass);
 				renderBody(pass);
 			},
 		};
 		this.weekWidgets.add(widget);
-		child.onunload = () => this.weekWidgets.delete(widget);
+		child.onunload = () => {
+			this.weekWidgets.delete(widget);
+			this.hideTooltip();
+		};
 		ctx.addChild(child);
 		widget.rerender();
 	}
@@ -7044,7 +7067,7 @@ module.exports = class WorkDashboard extends Plugin {
 		this.calendarWidgets.add(rerender);
 		child.onunload = () => {
 			this.calendarWidgets.delete(rerender);
-			this.hideEventTooltip();
+			this.hideTooltip();
 		};
 		ctx.addChild(child);
 		rerender();
@@ -7077,7 +7100,7 @@ module.exports = class WorkDashboard extends Plugin {
 	/** Rebuilds the header (Current Month / ‹ / title / ›), category legend, weekday row, and the fixed 42-cell grid for `state.year`/`state.month`. */
 	renderCalendarGrid(container, state, rerender) {
 		container.empty();
-		this.hideEventTooltip(); // the chip it belongs to is gone
+		this.hideTooltip(); // the chip it belongs to is gone
 
 		const header = container.createDiv({ cls: 'work-calendar-header' });
 		const currentBtn = header.createEl('button', { cls: 'work-btn work-btn-ghost', text: 'Current Month' });
@@ -7159,34 +7182,53 @@ module.exports = class WorkDashboard extends Plugin {
 		cell.addEventListener('click', () => this.openEventModal(dateKey, null, rerender));
 	}
 
-	/** Shows `event`'s details while the pointer is over `el`. A click hides them, so they never sit on top of the modal it opens. */
+	/**
+	 * Shows the plugin's own tooltip while the pointer is over `el`; `fill`
+	 * builds its contents each time. Use this, not a `title` attribute, for
+	 * anything shown on hover (ADR-0011). If `fill` renders markdown, it
+	 * returns that promise, so the tooltip is placed again at its final size.
+	 */
+	bindTooltip(el, fill) {
+		el.addEventListener('mouseenter', () => {
+			this.hideTooltip();
+			const tooltipEl = el.ownerDocument.body.createDiv({ cls: 'work-heatmap-tooltip work-text-tooltip' });
+			const component = new MarkdownRenderChild(tooltipEl);
+			component.load();
+			this.activeTooltip = { tooltipEl, component };
+			const rendered = fill(tooltipEl, component);
+			this.positionHeatmapTooltip(tooltipEl, el);
+			if (rendered) {
+				rendered.then(() => {
+					if (tooltipEl.isConnected) this.positionHeatmapTooltip(tooltipEl, el);
+				});
+			}
+		});
+		el.addEventListener('mouseleave', () => this.hideTooltip());
+	}
+
+	/** Also called by every redraw and teardown of a widget that binds tooltips: an element removed under the pointer never fires `mouseleave`. */
+	hideTooltip() {
+		if (!this.activeTooltip) return;
+		this.activeTooltip.component.unload();
+		this.activeTooltip.tooltipEl.remove();
+		this.activeTooltip = null;
+	}
+
+	/** An event's full title, category, and description if it has one. */
 	bindEventTooltip(el, event) {
-		el.addEventListener('mouseenter', () => this.showEventTooltip(el, event));
-		el.addEventListener('mouseleave', () => this.hideEventTooltip());
-		el.addEventListener('click', () => this.hideEventTooltip());
-	}
+		this.bindTooltip(el, (tooltipEl) => {
+			tooltipEl.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
 
-	/** The heatmap's tooltip, filled with an event's full title, category, and description if it has one. */
-	showEventTooltip(el, event) {
-		this.hideEventTooltip();
-		const tooltip = el.ownerDocument.body.createDiv({ cls: 'work-heatmap-tooltip work-event-tooltip' });
-		this.eventTooltipEl = tooltip;
-		tooltip.createDiv({ cls: 'work-heatmap-tooltip-date', text: event.title });
+			const category = this.resolveCategory(event.categoryId);
+			const categoryRow = tooltipEl.createDiv({ cls: 'work-calendar-legend-entry' });
+			applyLabelBackground(categoryRow.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
+			categoryRow.createSpan({ text: category.name });
 
-		const category = this.resolveCategory(event.categoryId);
-		const categoryRow = tooltip.createDiv({ cls: 'work-calendar-legend-entry' });
-		applyLabelBackground(categoryRow.createDiv({ cls: 'work-tm-tag-swatch' }), category.color);
-		categoryRow.createSpan({ text: category.name });
-
-		const description = (event.description || '').trim();
-		if (description) tooltip.createDiv({ cls: 'work-event-tooltip-description', text: description });
-
-		this.positionHeatmapTooltip(tooltip, el);
-	}
-
-	hideEventTooltip() {
-		if (this.eventTooltipEl) this.eventTooltipEl.remove();
-		this.eventTooltipEl = null;
+			const description = (event.description || '').trim();
+			if (description) tooltipEl.createDiv({ cls: 'work-text-tooltip-body', text: description });
+		});
+		// The click opens a modal, which the tooltip would sit on top of.
+		el.addEventListener('click', () => this.hideTooltip());
 	}
 
 	openEventModal(dateKey, existingEvent, onSaved) {
