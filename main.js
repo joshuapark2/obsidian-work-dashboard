@@ -1321,6 +1321,18 @@ function renderItemText(el, text, plugin, ctx) {
 }
 
 /**
+ * Appends a one-text-line-tall slot to a task row and returns it. The
+ * checkbox, description glyph, and tag chip each sit in one, so on a task
+ * whose text wraps they line up with its first line instead of the middle
+ * of the block. The height comes from the row's own line box (see
+ * `.work-item-first-line-slot` in styles.css), not a measured offset.
+ * Shared by the live board and the Template Menu's read-only preview.
+ */
+function createFirstLineSlot(rowEl) {
+	return rowEl.createSpan({ cls: 'work-item-first-line-slot' });
+}
+
+/**
  * Renders a day's flat, indent-tagged item array as a nested <ul>, matching
  * tab depth to list nesting. A stack of <ul> elements tracks the currently
  * open list at each indent level; a stack of "last <li> seen at this level"
@@ -1348,7 +1360,7 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 		const row = li.createDiv({ cls: 'work-item-row-inner' });
 
 		if (item.type === 'sub') {
-			const checkbox = row.createEl('input', { cls: 'work-item-checkbox' });
+			const checkbox = createFirstLineSlot(row).createEl('input', { cls: 'work-item-checkbox' });
 			checkbox.type = 'checkbox';
 			checkbox.checked = !!item.done;
 			li.toggleClass('is-done', !!item.done);
@@ -1369,7 +1381,7 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 		const textEl = row.createSpan({ cls: 'work-item-text' });
 		renderItemText(textEl, item.text, plugin, ctx);
 		// Phase 7: opens Task Details for this item. A sibling of
-		// `work-item-checkbox` above, not a wrapper around it, so a
+		// the checkbox's slot above, not a wrapper around it, so a
 		// click here can never also toggle the checkbox. The pointer
 		// cursor (styles.css) is unconditional -- every row's text is a
 		// click target, not just rows that already carry a description,
@@ -1386,14 +1398,14 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 		// the board has no equivalent of the Task Menu's inline
 		// description row to toggle).
 		if (item.description) {
-			const glyph = row.createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
+			const glyph = createFirstLineSlot(row).createSpan({ cls: 'work-item-desc-glyph', text: '📝' });
 			glyph.setAttribute('title', 'Has a description');
 		}
 
 		const tagName = tagNameFor(item.tagId, tags);
 		if (tagName) {
 			const tag = (tags || []).find((t) => t.id === item.tagId);
-			const chip = row.createSpan({ cls: 'work-item-tag-chip' });
+			const chip = createFirstLineSlot(row).createSpan({ cls: 'work-item-tag-chip' });
 			chip.setText(tagName);
 			if (tag && tag.color) chip.style.backgroundColor = tag.color;
 		}
@@ -3059,7 +3071,7 @@ class TemplateMenuModal extends Modal {
 
 			const row = li.createDiv({ cls: 'work-item-row-inner' });
 			if (item.type === 'sub') {
-				const checkbox = row.createEl('input', { cls: 'work-item-checkbox' });
+				const checkbox = createFirstLineSlot(row).createEl('input', { cls: 'work-item-checkbox' });
 				checkbox.type = 'checkbox';
 				checkbox.disabled = true;
 			}
@@ -3068,7 +3080,7 @@ class TemplateMenuModal extends Modal {
 			const tagName = tagNameFor(item.tagId, this.plugin.data.tags);
 			if (tagName) {
 				const tag = (this.plugin.data.tags || []).find((t) => t.id === item.tagId);
-				const chip = row.createSpan({ cls: 'work-item-tag-chip', text: tagName });
+				const chip = createFirstLineSlot(row).createSpan({ cls: 'work-item-tag-chip', text: tagName });
 				if (tag && tag.color) chip.style.backgroundColor = tag.color;
 			}
 		}
