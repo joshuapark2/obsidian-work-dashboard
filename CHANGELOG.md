@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 — 2026-12-31
+
+- **Shift+Enter adds a line in an event's title**, in Add Event and Edit Event. The line breaks show on the calendar, on hover, and in the "+N more" list.
+- The **📝 on calendar events now lines up with the middle of the text**, and stays with the first line when a title wraps.
+
 ## 0.5.1 — 2026-12-31
 
 - Calendar events that have a description are now **marked with 📝**, on the calendar and in the "+N more" list. Hovering anywhere on the event still shows the description.
