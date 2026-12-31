@@ -22,12 +22,10 @@
 	flex-wrap: wrap;
 }
 
-/* The This Week view dropdown, pushed to the toolbar's right end. */
-.work-tm-select.work-week-view-select {
-	flex: 0 0 auto;
+/* The This Week view dropdown, pushed to the toolbar's right end. Everything
+   else comes from Obsidian's own `.dropdown`. */
+.work-week-view-select {
 	margin-left: auto;
-	font-size: var(--font-ui-small);
-	cursor: pointer;
 }
 
 .work-week-view-note {
@@ -261,6 +259,11 @@
 .work-btn.work-item-add-btn:hover {
 	background: var(--interactive-hover);
 	color: var(--text-normal);
+}
+
+/* Obsidian lays buttons out as flex, which drops a plain space here. */
+.work-item-add-label {
+	margin-left: 0.3em;
 }
 
 /* Below this the full label leaves a three-column card's titles no room. */

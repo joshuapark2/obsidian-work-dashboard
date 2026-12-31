@@ -1539,7 +1539,7 @@ function renderDayItems(rootUl, items, tags, plugin, ctx) {
 				attr: { 'aria-label': 'Add Task' },
 			});
 			// Hidden on a narrow card, leaving just the "+" (see styles.css).
-			addBtn.createSpan({ cls: 'work-item-add-label', text: ' Add Task' });
+			addBtn.createSpan({ cls: 'work-item-add-label', text: 'Add Task' });
 			addBtn.addEventListener('click', () => openAddTaskBelow(plugin, item.id));
 		}
 	}
@@ -6700,7 +6700,7 @@ module.exports = class WorkDashboard extends Plugin {
 		taskMenuBtn.addEventListener('click', () => this.openTaskMenu());
 
 		const viewSelect = toolbar.createEl('select', {
-			cls: 'work-tm-select work-week-view-select',
+			cls: 'dropdown work-week-view-select',
 			attr: { 'aria-label': 'Days shown' },
 		});
 		for (const view of WEEK_VIEWS) viewSelect.createEl('option', { value: view.id, text: view.label });
