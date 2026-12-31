@@ -70,6 +70,10 @@ Append-only, filed in phase order.
 
 **Phase 6 - Enter in Add Task means Add Another Task, and titles can span lines (owner-requested change).** The plan added the Add Another Task button and left Enter as it was: in the title it added the task and closed the modal, and in the description it inserted a line break. After using the modal live, the owner asked for Enter to do the same as Add Another Task, and for Shift+Enter to add a line in the title as it does in the description. Both fields now behave that way, and the title is an auto-growing text box like the one in Task Details. Holding Enter adds one task. The Add button is now the only control that adds and closes. This applies wherever the modal opens, the Task Menu included. Phase 9's README text on the keyboard must cover it.
 
+**Phase 5 - Enter in Task Details means Done (owner-requested change, supersedes the plan's "Enter does nothing").** Filed here because it came out of the same live check as the entry above. Enter in the title or the description now saves and closes, like the Done button, and Shift+Enter adds a line in either. Previously Enter in the description added a line. Enter while the Highlightr menu is open still picks a color: Obsidian's menu handles the key first and stops it there (read in the 1.13.7 bundle).
+
+**Phase 6 - Add Task preselects Subtask by default (owner-requested change).** The plan did not touch the default. `settings.defaultTaskType` already existed with its own setting, so only its built-in value changed, from Main Task to Subtask. A choice already saved in a vault is kept: the Work and Art vaults are on Subtask, and the dev vault is on Main Task until its setting is changed. Phase 9's CHANGELOG must list the new default.
+
 **Phases 6-8 - Confirmed live by the owner.** Highlighting in Task Details, on the board, in the Task Menu and in Add Task; adding tasks from the board; and the three views with the choice remembered. This clears Phase 8's stop conditions and items 7 to 9 of the Phase 9 checklist, except for the Enter change above, which came out of that check.
 
 ## Shape of the change (allowlist)

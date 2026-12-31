@@ -950,9 +950,8 @@ function buildDefaultData() {
 			// than writing a size no one chose.
 			taskMenuWidth: null,
 			taskMenuHeight: null,
-			// Phase 4: which type Add Task preselects. Defaults to Main
-			// task (bullet), matching the owner's stated default.
-			defaultTaskType: 'main',
+			// Which type Add Task preselects.
+			defaultTaskType: 'sub',
 			// Session C, Phase 8: which template Roll Week's new Next
 			// Week uses instead of `blankWeekSkeleton` (wired in
 			// Phase 10) and which Select as Default preselects. `null`
@@ -1703,6 +1702,15 @@ function autoGrowTextarea(el) {
 	el.style.height = `${el.scrollHeight}px`;
 }
 
+/** Runs `action` when Enter is pressed in a modal's text field. Shift+Enter still adds a line, and holding Enter down acts once. */
+function onPlainEnter(el, action) {
+	el.addEventListener('keydown', (e) => {
+		if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+		e.preventDefault();
+		if (!e.repeat) action();
+	});
+}
+
 /** Builds a live, unchecked task from what `AddTaskModal` submits. */
 function taskFromDraft({ text, type, tagId, description }, indent) {
 	const item = { id: nextId('i'), text, type, indent, tagId: tagId || null };
@@ -2106,10 +2114,7 @@ class TaskDetailsModal extends Modal {
 			current.text = titleInput.value;
 			this.plugin.scheduleSave();
 		});
-		titleInput.addEventListener('keydown', (e) => {
-			// Shift+Enter adds a line, as in the Task Menu.
-			if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) e.preventDefault();
-		});
+		onPlainEnter(titleInput, () => this.close());
 
 		if (item.type === 'sub') {
 			const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
@@ -2138,6 +2143,7 @@ class TaskDetailsModal extends Modal {
 		});
 		this.descTextarea.value = item.description || '';
 		this.descTextarea.addEventListener('input', () => autoGrowTextarea(this.descTextarea));
+		onPlainEnter(this.descTextarea, () => this.close());
 		this.descTextarea.focus();
 		// `scrollHeight` reads 0 against a still-detached textarea --
 		// deferred one tick past `onOpen`'s synchronous DOM build, the
@@ -2314,10 +2320,7 @@ class AddTaskModal extends Modal {
 		const typeSelect = typeRow.createEl('select', { cls: 'work-tm-select' });
 		typeSelect.createEl('option', { value: 'main', text: 'Main Task (bullet)' });
 		typeSelect.createEl('option', { value: 'sub', text: 'Subtask (checkbox)' });
-		// Phase 4: preselects whichever type `settings.defaultTaskType`
-		// names, rather than relying on option order (which happens to
-		// default to 'main' too, but only incidentally).
-		typeSelect.value = this.plugin.data.settings.defaultTaskType || 'main';
+		typeSelect.value = this.plugin.data.settings.defaultTaskType || 'sub';
 
 		const tagRow = contentEl.createDiv({ cls: 'work-tm-field-row' });
 		tagRow.createEl('label', { text: 'Tag' });
@@ -2382,14 +2385,8 @@ class AddTaskModal extends Modal {
 			this.highlighter.refresh(descInput);
 		};
 		addAnotherBtn.addEventListener('click', submitAndContinue);
-		// Enter is Add Another Task; Shift+Enter adds a line, as in the Task Menu.
-		const onEnter = (e) => {
-			if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-			e.preventDefault();
-			if (!e.repeat) submitAndContinue(); // holding the key down adds one task, not many
-		};
-		titleInput.addEventListener('keydown', onEnter);
-		descInput.addEventListener('keydown', onEnter);
+		onPlainEnter(titleInput, submitAndContinue);
+		onPlainEnter(descInput, submitAndContinue);
 	}
 
 	onClose() {
@@ -5611,7 +5608,7 @@ class WorkDashboardSettingTab extends PluginSettingTab {
 			.addDropdown((dropdown) => {
 				dropdown.addOption('main', 'Main Task (bullet)');
 				dropdown.addOption('sub', 'Subtask (checkbox)');
-				dropdown.setValue(settings.defaultTaskType || 'main');
+				dropdown.setValue(settings.defaultTaskType || 'sub');
 				dropdown.onChange((value) => {
 					settings.defaultTaskType = value;
 					this.plugin.scheduleSave();
