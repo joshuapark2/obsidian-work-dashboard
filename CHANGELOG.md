@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-31
+
+- Calendar events that have a description are now **marked with 📝**, on the calendar and in the "+N more" list. Hovering anywhere on the event still shows the description.
+
 ## 0.5.0 — 2026-12-31
 
 - Added **calendar event categories**, each with its own name and color, separate from task tags. A legend under the month names the ones in use. Create one while adding or editing an event, and delete it from the Task Menu. Existing events use the Default Category and look the same as before.
